@@ -58,7 +58,7 @@ def detect_and_segment(
     results = processor.post_process_grounded_object_detection(
         outputs,
         inputs.input_ids,
-        box_threshold=box_threshold,
+        threshold=box_threshold,
         text_threshold=text_threshold,
         target_sizes=[(h, w)],
     )[0]
@@ -114,7 +114,8 @@ def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Chargement GroundingDINO + SAM 2 ({device})...", flush=True)
     processor, gdino = load_gdino(device=device)
-    sam2 = load_sam2("sam2_t.pt")
+    sam2_path = VISION_DIR.parent / "models" / "sam2_t.pt"
+    sam2 = load_sam2(str(sam2_path) if sam2_path.exists() else "sam2_t.pt")
 
     samples: List[Tuple[str, Image.Image]] = []
     fixed = [
