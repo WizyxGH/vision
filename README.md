@@ -10,18 +10,21 @@ vision/
 │   ├── vision/
 │   │   ├── build_inducks_vision_dataset.py   # Collecte mono-personnage (c + i <= 1p) -> character_embeddings.npz
 │   │   ├── build_inducks_artist_dataset.py   # Collecte mono-dessinateur + origine -> artist_embeddings.npz
-│   │   ├── embeddings_builder.py             # Extraction DINOv2 + assainissement + centroïdes
-│   │   ├── test_bg_isolation.py              # Détourage isolé (rembg isnet-anime / GrabCut)
+│   │   ├── embeddings_builder.py             # Extraction DINOv2 + assainissement + centroïdes (--isolate-bg, --sanitize-only)
+│   │   ├── test_bg_isolation.py              # Détourage de fond (rembg isnet-anime + isnet-general-use / GrabCut)
+│   │   ├── test_gdino_sam2.py                # Détection open-vocabulary GroundingDINO + segmentation SAM 2
+│   │   ├── demo_app.py                       # Interface web Gradio interactive (images & CBZ)
 │   │   ├── benchmark_vision.py               # Benchmark F1 de non-régression
 │   │   ├── benchmark_cases.json
 │   │   └── data/
 │   │       ├── references_characters/        # Scans mono-personnage par code Inducks
 │   │       ├── references_artists/           # Scans mono-dessinateur (liens durs + multi-persos)
-│   │       └── debug_isolated/               # Aperçus côte à côte avant généralisation
+│   │       └── debug_gdino_sam2/             # Aperçus côte à côte GroundingDINO + SAM 2
 │   └── models/
 │       ├── character_embeddings.npz          # Index vectoriel DINOv2 personnages
 │       ├── artist_embeddings.npz             # Index vectoriel DINOv2 dessinateurs & origines
 │       ├── cover_dhash_index.json.gz
+│       ├── sam2_t.pt                         # Poids SAM 2 Tiny (ultralytics)
 │       └── yolov8n.pt
 └── requirements.txt
 ```
