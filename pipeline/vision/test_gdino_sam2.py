@@ -39,6 +39,55 @@ def load_sam2(sam_weights: str = "sam2_t.pt"):
     return SAM(sam_weights)
 
 
+def _drop_enclosing_boxes(boxes: List[Tuple[int, int, int, int, float, str]]) -> List[Tuple[int, int, int, int, float, str]]:
+    """Supprime une grande boîte redondante qui englobe >= 85% d'une boîte plus serrée déjà présente."""
+    if len(boxes) <= 1:
+        return boxes
+    # Trier par aire croissante pour garder en priorité les boîtes serrées
+    by_area = sorted(range(len(boxes)), key=lambda idx: (boxes[idx][2] - boxes[idx][0]) * (boxes[idx][3] - boxes[idx][1]))
+    keep = set(range(len(boxes)))
+    for i_pos, idx_inner in enumerate(by_area):
+        if idx_inner not in keep:
+            continue
+        ix1, iy1, ix2, iy2, isc, _ = boxes[idx_inner]
+        i_area = max(1, (ix2 - ix1) * (iy2 - iy1))
+        for idx_outer in by_area[i_pos + 1:]:
+            if idx_outer not in keep:
+                continue
+            ox1, oy1, ox2, oy2, osc, _ = boxes[idx_outer]
+            o_area = max(1, (ox2 - ox1) * (oy2 - oy1))
+            inter_w = max(0, min(ix2, ox2) - max(ix1, ox1))
+            inter_h = max(0, min(iy2, oy2) - max(iy1, oy1))
+            inter_area = inter_w * inter_h
+            # Si la grande boîte englobe >= 85% de la petite et fait > 1.35x sa surface sans meilleur score net
+            if (inter_area / i_area) >= 0.85 and o_area > i_area * 1.35 and osc <= isc + 0.05:
+                keep.discard(idx_outer)
+    return [boxes[i] for i in range(len(boxes)) if i in keep]
+
+
+def _filter_boxes_with_dinov2(
+    img: Image.Image,
+    boxes: List[Tuple[int, int, int, int, float, str]],
+    char_det,
+    min_dino_score: float = 0.58,
+) -> List[Tuple[int, int, int, int, float, str]]:
+    """Écarte les faux positifs évidents (ballon, sac, cadre) dont la similarité max DINOv2 < min_dino_score."""
+    if char_det is None or not boxes:
+        return boxes
+    crops = [img.crop((x1, y1, x2, y2)) for x1, y1, x2, y2, _, _ in boxes]
+    tensors = torch.stack([char_det.transform(c) for c in crops]).to(char_det.device)
+    with torch.inference_mode():
+        embs = char_det.model(tensors).cpu().numpy()
+    norms = np.linalg.norm(embs, axis=1, keepdims=True)
+    embs = embs / np.maximum(norms, 1e-8)
+    sims_all = np.dot(embs, char_det.norm_embeddings.T)
+    kept: List[Tuple[int, int, int, int, float, str]] = []
+    for box, sims in zip(boxes, sims_all):
+        if float(sims.max()) >= min_dino_score:
+            kept.append(box)
+    return kept
+
+
 def detect_and_segment(
     img: Image.Image,
     processor,
@@ -50,6 +99,8 @@ def detect_and_segment(
     device: str = "cpu",
     run_sam: bool = True,
     max_dim: int = 1600,
+    char_det=None,
+    min_dino_score: float = 0.58,
 ) -> Tuple[Image.Image, List[Tuple[int, int, int, int, float, str]]]:
     import torchvision.ops as tv_ops
 
@@ -99,6 +150,11 @@ def detect_and_segment(
     s_t = torch.tensor([b[4] for b in kept_boxes], dtype=torch.float32)
     keep_idx = tv_ops.nms(b_t, s_t, iou_threshold=0.65).tolist()
     kept_boxes = [kept_boxes[idx] for idx in keep_idx]
+    kept_boxes = _drop_enclosing_boxes(kept_boxes)
+    if char_det is not None:
+        kept_boxes = _filter_boxes_with_dinov2(work_rgb, kept_boxes, char_det, min_dino_score=min_dino_score)
+        if not kept_boxes:
+            return work_rgb, []
 
     bboxes_xyxy = [[b[0], b[1], b[2], b[3]] for b in kept_boxes]
     if not run_sam or sam_model is None:
@@ -124,7 +180,7 @@ def detect_and_segment(
                 if num_lbl > 1:
                     areas = stats[1:, cv2.CC_STAT_AREA]
                     max_a = float(areas.max())
-                    keep_lbls = [idx + 1 for idx, ar in enumerate(areas) if ar >= max(120.0, max_a * 0.08)]
+                    keep_lbls = [idx + 1 for idx, ar in enumerate(areas) if ar >= max(120.0, max_a * 0.20)]
                     if keep_lbls:
                         clean_m = np.isin(lbl_map, keep_lbls).astype(np.uint8) * 255
                         m_u8 = cv2.dilate(clean_m, dil_k, iterations=1)
@@ -160,6 +216,11 @@ def main() -> None:
     processor, gdino = load_gdino(device=device)
     sam2_path = VISION_DIR.parent / "models" / "sam2_t.pt"
     sam2 = load_sam2(str(sam2_path) if sam2_path.exists() else "sam2_t.pt")
+    char_det = None
+    char_idx = VISION_DIR.parent / "models" / "character_embeddings.npz"
+    if char_idx.exists():
+        from inducks_dbi.vision import CoverCharacterDetector
+        char_det = CoverCharacterDetector(char_idx, None)
 
     samples: List[Tuple[str, Image.Image]] = []
     fixed = [
@@ -200,6 +261,7 @@ def main() -> None:
         isolated, boxes = detect_and_segment(
             orig, processor, gdino, sam2,
             box_threshold=args.box_thresh, text_threshold=args.text_thresh, device=device,
+            char_det=char_det,
         )
         vis = orig.copy()
         draw = ImageDraw.Draw(vis)

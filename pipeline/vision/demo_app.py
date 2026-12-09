@@ -143,7 +143,9 @@ def analyze_image(
     char_det = st["char_det"]
 
     isolated_img, boxes = detect_and_segment(
-        pil_img, proc, gd, sam, box_threshold=box_threshold, device=dev, run_sam=use_sam2
+        pil_img, proc, gd, sam,
+        box_threshold=box_threshold, device=dev, run_sam=use_sam2,
+        char_det=char_det, min_dino_score=min(0.58, min_score),
     )
 
     annotated = pil_img.copy()
