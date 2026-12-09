@@ -35,11 +35,14 @@ def isolate_subject_rembg(img: Image.Image, model_name: str = "isnet-anime", pad
     orig_rgb = img.convert("RGB")
     rgba = remove(orig_rgb.convert("RGBA"), session=sess)
     alpha = np.array(rgba)[:, :, 3]
-    # Masque binaire + fermeture morphologique pour garder 100 % des pixels d'origine nets
-    # sans délavage ni trous dans les zones blanches (visage, plumes, yeux).
-    fg_mask = (alpha >= 96).astype(np.uint8) * 255
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, kernel)
+    # Seuil bas (32) + remplissage complet des trous internes + dilatation 7x7 :
+    # évite toute perte de blanc intérieur (visage, plumes, chapeau) ou de bordure encrée.
+    fg_mask = (alpha >= 32).astype(np.uint8) * 255
+    contours, _ = cv2.findContours(fg_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if contours:
+        cv2.drawContours(fg_mask, contours, -1, 255, thickness=cv2.FILLED)
+    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    fg_mask = cv2.dilate(fg_mask, dil_kernel, iterations=1)
 
     ys, xs = np.where(fg_mask > 0)
     h, w = fg_mask.shape
