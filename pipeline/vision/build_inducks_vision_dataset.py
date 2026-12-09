@@ -391,7 +391,7 @@ def stream_build_embeddings(
     heroes_list = list(heroes)
     conn = sqlite3.connect(str(db_path))
     try:
-        all_scans = query_all_mono_hero_scans(conn, heroes_list, per_hero=per_hero)
+        all_scans = query_all_mono_character_scans(conn, heroes_list, per_hero=per_hero)
     finally:
         conn.close()
 
