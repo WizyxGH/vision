@@ -195,7 +195,7 @@ def build_ui() -> gr.Blocks:
                     file_types=[".jpg", ".jpeg", ".png", ".webp", ".bmp", ".cbz"],
                 )
                 in_page = gr.Number(value=1, precision=0, minimum=1, label="Page si CBZ (1 = couverture)")
-                in_bt = gr.Slider(0.15, 0.50, value=0.28, step=0.01, label="Seuil GroundingDINO (box_threshold)")
+                in_bt = gr.Slider(0.15, 0.50, value=0.24, step=0.01, label="Seuil GroundingDINO (box_threshold)")
                 in_ms = gr.Slider(0.40, 0.85, value=0.60, step=0.01, label="Seuil DINOv2 (min_score)")
                 in_sam = gr.Checkbox(value=True, label="Détourage SAM 2 (décocher pour 2x plus rapide)")
                 btn = gr.Button("Analyser", variant="primary")

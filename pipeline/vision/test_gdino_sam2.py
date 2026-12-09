@@ -39,30 +39,71 @@ def load_sam2(sam_weights: str = "sam2_t.pt"):
     return SAM(sam_weights)
 
 
-def _drop_enclosing_boxes(boxes: List[Tuple[int, int, int, int, float, str]]) -> List[Tuple[int, int, int, int, float, str]]:
-    """Supprime une grande boîte redondante qui englobe >= 85% d'une boîte plus serrée déjà présente."""
+def _drop_enclosing_boxes(
+    boxes: List[Tuple[int, int, int, int, float, str]],
+    img_w: int,
+    img_h: int,
+) -> List[Tuple[int, int, int, int, float, str]]:
+    """Supprime une grande boîte uniquement si c'est une boîte de scène (> 75 % de l'image englobant >= 2 boîtes).
+    Si une boîte personnage englobe une sous-boîte partielle (tête, jambes...), on garde la grande boîte et on retire la sous-boîte."""
     if len(boxes) <= 1:
         return boxes
-    # Trier par aire croissante pour garder en priorité les boîtes serrées
+    img_area = max(1, img_w * img_h)
     by_area = sorted(range(len(boxes)), key=lambda idx: (boxes[idx][2] - boxes[idx][0]) * (boxes[idx][3] - boxes[idx][1]))
     keep = set(range(len(boxes)))
-    for i_pos, idx_inner in enumerate(by_area):
-        if idx_inner not in keep:
+    for o_pos in range(len(by_area) - 1, -1, -1):
+        idx_outer = by_area[o_pos]
+        if idx_outer not in keep:
             continue
-        ix1, iy1, ix2, iy2, isc, _ = boxes[idx_inner]
-        i_area = max(1, (ix2 - ix1) * (iy2 - iy1))
-        for idx_outer in by_area[i_pos + 1:]:
-            if idx_outer not in keep:
+        ox1, oy1, ox2, oy2, osc, _ = boxes[idx_outer]
+        o_area = max(1, (ox2 - ox1) * (oy2 - oy1))
+        enclosed: List[int] = []
+        for idx_inner in by_area[:o_pos]:
+            if idx_inner not in keep:
                 continue
-            ox1, oy1, ox2, oy2, osc, _ = boxes[idx_outer]
-            o_area = max(1, (ox2 - ox1) * (oy2 - oy1))
+            ix1, iy1, ix2, iy2, isc, _ = boxes[idx_inner]
+            i_area = max(1, (ix2 - ix1) * (iy2 - iy1))
             inter_w = max(0, min(ix2, ox2) - max(ix1, ox1))
             inter_h = max(0, min(iy2, oy2) - max(iy1, oy1))
-            inter_area = inter_w * inter_h
-            # Si la grande boîte englobe >= 85% de la petite et fait > 1.35x sa surface sans meilleur score net
-            if (inter_area / i_area) >= 0.85 and o_area > i_area * 1.35 and osc <= isc + 0.05:
+            if (inter_w * inter_h) / i_area >= 0.85 and o_area > i_area * 1.35:
+                enclosed.append(idx_inner)
+        if len(enclosed) >= 2 and (o_area / img_area) > 0.75:
+            # Grande boîte de scène englobant plusieurs personnages : on la supprime
+            if osc <= max(boxes[i][4] for i in enclosed) + 0.08:
                 keep.discard(idx_outer)
+        elif len(enclosed) == 1:
+            # Sous-boîte partielle (tête, jambes...) dans la boîte complète du même personnage
+            keep.discard(enclosed[0])
     return [boxes[i] for i in range(len(boxes)) if i in keep]
+
+
+def _recover_attached_ink(rgb_arr: np.ndarray, mask: np.ndarray, radius: int = 14) -> np.ndarray:
+    """Récupère les traits d'encre noire fins (cils, moustaches) directement rattachés au bord du masque SAM 2."""
+    if mask.max() == 0:
+        return mask
+    gray = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2GRAY)
+    chroma = np.max(rgb_arr, axis=2).astype(np.int16) - np.min(rgb_arr, axis=2).astype(np.int16)
+    k_halo = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+    halo = (cv2.dilate(mask, k_halo, iterations=1) > 0) & (mask == 0)
+    if not np.any(halo):
+        return mask
+    # Encre noire neutre uniquement (exclut les aplats sombres colorés comme un sapin vert ou sol rouge)
+    bg_ref = float(np.percentile(gray[halo], 75))
+    dark_ink = halo & (gray < 65) & (chroma < 45) & (gray < bg_ref - 60.0)
+    if not np.any(dark_ink):
+        return mask
+    combined = ((mask > 0) | dark_ink).astype(np.uint8)
+    num_lbl, lbl_map = cv2.connectedComponents(combined, connectivity=8)
+    if num_lbl <= 1:
+        return mask
+    touching_lbls = np.unique(lbl_map[mask > 0])
+    touching_lbls = touching_lbls[touching_lbls > 0]
+    recovered_ink = np.isin(lbl_map, touching_lbls) & dark_ink
+    if not np.any(recovered_ink):
+        return mask
+    ink_u8 = recovered_ink.astype(np.uint8) * 255
+    ink_u8 = cv2.dilate(ink_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
+    return np.maximum(mask, ink_u8)
 
 
 def _filter_boxes_with_dinov2(
@@ -94,7 +135,7 @@ def detect_and_segment(
     gdino_model,
     sam_model,
     prompt: str = DEFAULT_PROMPT,
-    box_threshold: float = 0.28,
+    box_threshold: float = 0.24,
     text_threshold: float = 0.20,
     device: str = "cpu",
     run_sam: bool = True,
@@ -138,7 +179,7 @@ def detect_and_segment(
         bw, bh = x2 - x1, y2 - y1
         if bw < 20 or bh < 20:
             continue
-        if bw * bh > 0.90 * (w * h):
+        if bw * bh > 0.97 * (w * h):
             continue
         kept_boxes.append((x1, y1, x2, y2, float(sc), str(lbl)))
 
@@ -150,13 +191,18 @@ def detect_and_segment(
     s_t = torch.tensor([b[4] for b in kept_boxes], dtype=torch.float32)
     keep_idx = tv_ops.nms(b_t, s_t, iou_threshold=0.65).tolist()
     kept_boxes = [kept_boxes[idx] for idx in keep_idx]
-    kept_boxes = _drop_enclosing_boxes(kept_boxes)
+    kept_boxes = _drop_enclosing_boxes(kept_boxes, w, h)
     if char_det is not None:
         kept_boxes = _filter_boxes_with_dinov2(work_rgb, kept_boxes, char_det, min_dino_score=min_dino_score)
         if not kept_boxes:
             return work_rgb, []
 
-    bboxes_xyxy = [[b[0], b[1], b[2], b[3]] for b in kept_boxes]
+    # Légère marge (4 %, min 6 px) autour des boîtes pour ne pas couper pompons, pieds ou cils aux bords
+    bboxes_xyxy = []
+    for bx1, by1, bx2, by2, _, _ in kept_boxes:
+        pad_x = max(6, int((bx2 - bx1) * 0.04))
+        pad_y = max(6, int((by2 - by1) * 0.04))
+        bboxes_xyxy.append([max(0, bx1 - pad_x), max(0, by1 - pad_y), min(w, bx2 + pad_x), min(h, by2 + pad_y)])
     if not run_sam or sam_model is None:
         scaled_boxes = [
             (int(b[0] / scale), int(b[1] / scale), int(b[2] / scale), int(b[3] / scale), b[4], b[5])
@@ -168,19 +214,18 @@ def detect_and_segment(
         sam_res = sam_model.predict(work_rgb, bboxes=bboxes_xyxy, imgsz=768, verbose=False)
     combined_mask = np.zeros((h, w), dtype=np.uint8)
     close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    dil_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    dil_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     for r in sam_res:
         if r.masks is not None:
             for m in r.masks.data.cpu().numpy():
                 m_u8 = (cv2.resize(m.astype(np.float32), (w, h)) > 0.5).astype(np.uint8) * 255
                 m_u8 = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, close_k)
-                # Garder uniquement les composantes connexes principales sans reboucher les trous internes
-                # (ex. fond entre les jambes ou dans l'anse du sac), puis dilater de 2-3 px pour les cils.
+                # Garder les composantes >= 3% de la principale (préserve pieds, mains, pompons tout en éliminant le bruit)
                 num_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(m_u8, connectivity=8)
                 if num_lbl > 1:
                     areas = stats[1:, cv2.CC_STAT_AREA]
                     max_a = float(areas.max())
-                    keep_lbls = [idx + 1 for idx, ar in enumerate(areas) if ar >= max(120.0, max_a * 0.20)]
+                    keep_lbls = [idx + 1 for idx, ar in enumerate(areas) if ar >= max(80.0, max_a * 0.03)]
                     if keep_lbls:
                         clean_m = np.isin(lbl_map, keep_lbls).astype(np.uint8) * 255
                         m_u8 = cv2.dilate(clean_m, dil_k, iterations=1)
@@ -194,6 +239,7 @@ def detect_and_segment(
         return work_rgb, scaled_boxes
 
     orig_arr = np.array(work_rgb)
+    combined_mask = _recover_attached_ink(orig_arr, combined_mask)
     isolated_arr = np.where(combined_mask[:, :, None] > 0, orig_arr, 255).astype(np.uint8)
     ys, xs = np.where(combined_mask > 0)
     cx1, cy1, cx2, cy2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
@@ -204,7 +250,7 @@ def detect_and_segment(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Test GroundingDINO + SAM 2 sur cas difficiles et échantillon")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
-    parser.add_argument("--box-thresh", type=float, default=0.28)
+    parser.add_argument("--box-thresh", type=float, default=0.24)
     parser.add_argument("--text-thresh", type=float, default=0.20)
     parser.add_argument("--heroes", nargs="+", default=["DD", "MM", "US", "HDL", "FE", "GO", "DA", "PK"])
     parser.add_argument("--per-hero", type=int, default=2)
