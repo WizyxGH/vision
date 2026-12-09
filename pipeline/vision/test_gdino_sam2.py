@@ -45,10 +45,12 @@ def detect_and_segment(
     gdino_model,
     sam_model,
     prompt: str = DEFAULT_PROMPT,
-    box_threshold: float = 0.25,
+    box_threshold: float = 0.28,
     text_threshold: float = 0.20,
     device: str = "cpu",
 ) -> Tuple[Image.Image, List[Tuple[int, int, int, int, float, str]]]:
+    import torchvision.ops as tv_ops
+
     rgb = img.convert("RGB")
     w, h = rgb.size
     inputs = processor(images=rgb, text=prompt, return_tensors="pt").to(device)
@@ -83,6 +85,12 @@ def detect_and_segment(
     if not kept_boxes:
         return rgb, []
 
+    # NMS pour fusionner les boîtes redondantes sur un même personnage
+    b_t = torch.tensor([[b[0], b[1], b[2], b[3]] for b in kept_boxes], dtype=torch.float32)
+    s_t = torch.tensor([b[4] for b in kept_boxes], dtype=torch.float32)
+    keep_idx = tv_ops.nms(b_t, s_t, iou_threshold=0.65).tolist()
+    kept_boxes = [kept_boxes[idx] for idx in keep_idx]
+
     bboxes_xyxy = [[b[0], b[1], b[2], b[3]] for b in kept_boxes]
     sam_res = sam_model.predict(rgb, bboxes=bboxes_xyxy, verbose=False)
     combined_mask = np.zeros((h, w), dtype=np.uint8)
@@ -106,7 +114,7 @@ def detect_and_segment(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Test GroundingDINO + SAM 2 sur cas difficiles")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
-    parser.add_argument("--box-thresh", type=float, default=0.25)
+    parser.add_argument("--box-thresh", type=float, default=0.28)
     parser.add_argument("--text-thresh", type=float, default=0.20)
     args = parser.parse_args()
 
