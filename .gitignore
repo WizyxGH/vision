@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+pipeline/vision/data/
+pipeline/models/*.npz
+pipeline/models/*.npz.bak
+pipeline/models/*.pt
+pipeline/models/*.onnx
+pipeline/models/*.json.gz
+pipeline/models/*.txt
+*.log
