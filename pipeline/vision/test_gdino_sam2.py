@@ -1,0 +1,159 @@
+"""
+Prototype GroundingDINO + SAM 2 pour localiser et détourer individuellement chaque
+personnage Disney (même dans les scènes encadrées ou multi-personnages).
+
+Sorties enregistrées dans pipeline/vision/data/debug_gdino_sam2/.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import zipfile
+from pathlib import Path
+from typing import List, Tuple
+
+import cv2
+import numpy as np
+import torch
+from PIL import Image, ImageDraw
+
+VISION_DIR = Path(__file__).resolve().parent
+DEFAULT_REF_DIR = VISION_DIR / "data" / "references_characters"
+DEFAULT_OUT_DIR = VISION_DIR / "data" / "debug_gdino_sam2"
+
+DEFAULT_PROMPT = "cartoon duck. cartoon mouse. cartoon dog. cartoon character."
+
+
+def load_gdino(model_id: str = "IDEA-Research/grounding-dino-tiny", device: str = "cpu"):
+    from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(model_id)
+    model = AutoModelForZeroShotObjectDetection.from_pretrained(model_id).to(device)
+    model.eval()
+    return processor, model
+
+
+def load_sam2(sam_weights: str = "sam2_t.pt"):
+    from ultralytics import SAM
+
+    return SAM(sam_weights)
+
+
+def detect_and_segment(
+    img: Image.Image,
+    processor,
+    gdino_model,
+    sam_model,
+    prompt: str = DEFAULT_PROMPT,
+    box_threshold: float = 0.25,
+    text_threshold: float = 0.20,
+    device: str = "cpu",
+) -> Tuple[Image.Image, List[Tuple[int, int, int, int, float, str]]]:
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    inputs = processor(images=rgb, text=prompt, return_tensors="pt").to(device)
+    with torch.no_grad():
+        outputs = gdino_model(**inputs)
+
+    results = processor.post_process_grounded_object_detection(
+        outputs,
+        inputs.input_ids,
+        box_threshold=box_threshold,
+        text_threshold=text_threshold,
+        target_sizes=[(h, w)],
+    )[0]
+
+    boxes = results["boxes"].cpu().numpy()
+    scores = results["scores"].cpu().numpy()
+    labels = results.get("text_labels") or results.get("labels", [])
+
+    # Filtrer les boîtes géantes (> 92 % de l'image = cadre complet) et minuscules
+    kept_boxes: List[Tuple[int, int, int, int, float, str]] = []
+    for box, sc, lbl in zip(boxes, scores, labels):
+        x1, y1, x2, y2 = [int(round(v)) for v in box]
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w, x2), min(h, y2)
+        bw, bh = x2 - x1, y2 - y1
+        if bw < 20 or bh < 20:
+            continue
+        if bw * bh > 0.90 * (w * h):
+            continue
+        kept_boxes.append((x1, y1, x2, y2, float(sc), str(lbl)))
+
+    if not kept_boxes:
+        return rgb, []
+
+    bboxes_xyxy = [[b[0], b[1], b[2], b[3]] for b in kept_boxes]
+    sam_res = sam_model.predict(rgb, bboxes=bboxes_xyxy, verbose=False)
+    combined_mask = np.zeros((h, w), dtype=np.uint8)
+    for r in sam_res:
+        if r.masks is not None:
+            for m in r.masks.data.cpu().numpy():
+                m_u8 = (cv2.resize(m.astype(np.float32), (w, h)) > 0.5).astype(np.uint8) * 255
+                combined_mask = np.maximum(combined_mask, m_u8)
+
+    if combined_mask.max() == 0:
+        return rgb, kept_boxes
+
+    orig_arr = np.array(rgb)
+    isolated_arr = np.where(combined_mask[:, :, None] > 0, orig_arr, 255).astype(np.uint8)
+    ys, xs = np.where(combined_mask > 0)
+    cx1, cy1, cx2, cy2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    isolated_img = Image.fromarray(isolated_arr).crop((cx1, cy1, cx2, cy2))
+    return isolated_img, kept_boxes
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Test GroundingDINO + SAM 2 sur cas difficiles")
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--box-thresh", type=float, default=0.25)
+    parser.add_argument("--text-thresh", type=float, default=0.20)
+    args = parser.parse_args()
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Chargement GroundingDINO + SAM 2 ({device})...", flush=True)
+    processor, gdino = load_gdino(device=device)
+    sam2 = load_sam2("sam2_t.pt")
+
+    samples: List[Tuple[str, Image.Image]] = []
+    fixed = [
+        ("HDL_ARC_WDC_518", DEFAULT_REF_DIR / "HDL" / "ARC_WDC_518.jpg"),
+        ("DA_2fa17c19c097", DEFAULT_REF_DIR / "DA" / "2fa17c19c097.jpg"),
+        ("DD_ARC_BL_2", DEFAULT_REF_DIR / "DD" / "ARC_BL_2.jpg"),
+        ("DD_ARC_BL_7", DEFAULT_REF_DIR / "DD" / "ARC_BL_7.jpg"),
+        ("MM_ARC_MM__225", DEFAULT_REF_DIR / "MM" / "ARC_MM__225.jpg"),
+    ]
+    for name, p in fixed:
+        if p.exists():
+            samples.append((name, Image.open(p).convert("RGB")))
+
+    jm_cbz = Path(r"C:\Users\starl\Downloads\fr_JM_3886-87.cbz")
+    if jm_cbz.exists():
+        with zipfile.ZipFile(jm_cbz, "r") as zf:
+            imgs = sorted(n for n in zf.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png")))
+            if imgs:
+                samples.append(("fr_JM_3886-87_cover", Image.open(io.BytesIO(zf.read(imgs[0]))).convert("RGB")))
+
+    for name, orig in samples:
+        isolated, boxes = detect_and_segment(
+            orig, processor, gdino, sam2,
+            box_threshold=args.box_thresh, text_threshold=args.text_thresh, device=device,
+        )
+        vis = orig.copy()
+        draw = ImageDraw.Draw(vis)
+        for x1, y1, x2, y2, sc, lbl in boxes:
+            draw.rectangle((x1, y1, x2, y2), outline=(255, 0, 0), width=3)
+            draw.text((x1 + 4, max(0, y1 - 14)), f"{lbl} {sc:.2f}", fill=(255, 0, 0))
+
+        h_max = max(vis.height, isolated.height)
+        canvas = Image.new("RGB", (vis.width + isolated.width + 10, h_max), (240, 240, 240))
+        canvas.paste(vis, (0, 0))
+        canvas.paste(isolated, (vis.width + 10, 0))
+        out_p = args.out_dir / f"{name}_gdino_sam2.jpg"
+        canvas.save(out_p, format="JPEG", quality=90)
+        print(f"  [{name}] {len(boxes)} boîte(s) -> {out_p.name}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
