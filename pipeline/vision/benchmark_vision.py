@@ -1,5 +1,5 @@
 """
-Mini benchmark de non-régression pour évaluer detect_cover_characters et detect_cover_artist
+Mini benchmark de non-régression pour évaluer detect_cover_characters
 sur des couvertures/planches de référence avec vérité terrain connue.
 """
 from __future__ import annotations
@@ -47,12 +47,12 @@ def _f1_scores(pred: List[str], truth: List[str]) -> Tuple[float, float, float]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Benchmark de non-régression vision (xapp & artiste)")
+    parser = argparse.ArgumentParser(description="Benchmark de non-régression vision (xapp)")
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES, help="Fichier JSON des cas de test")
     parser.add_argument("--min-score", type=float, default=0.65, help="Seuil min_score pour detect_cover_characters")
     args = parser.parse_args()
 
-    from inducks_dbi.vision import detect_cover_artist, detect_cover_characters
+    from inducks_dbi.vision import detect_cover_characters
 
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
     f1_list: list[float] = []
@@ -64,7 +64,6 @@ def main() -> None:
             continue
         t0 = time.perf_counter()
         pred_xapp = detect_cover_characters(img_bytes, min_score=args.min_score)
-        pred_art = detect_cover_artist(img_bytes)
         dt = time.perf_counter() - t0
 
         truth_xapp = case.get("expected_xapp", [])
@@ -74,8 +73,6 @@ def main() -> None:
             f"[{name}] {dt:.2f}s | xapp pred={pred_xapp} vs expected={truth_xapp} "
             f"(P={prec:.2f} R={rec:.2f} F1={f1:.2f})"
         )
-        if pred_art.get("artists") or pred_art.get("origins"):
-            print(f"   style -> artists={pred_art['artists']} origins={pred_art['origins']}")
 
     if f1_list:
         print(f"\nScore F1 moyen ({len(f1_list)} cas) : {sum(f1_list) / len(f1_list):.3f}")

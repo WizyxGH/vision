@@ -2,7 +2,6 @@
 Interface web interactive Gradio pour tester en direct les modèles de vision Disney :
 - Détection de personnages par GroundingDINO + détourage SAM 2
 - Identification Inducks (xapp) via DINOv2 (character_embeddings.npz)
-- Prédiction dessinateur & origine (artist_embeddings.npz si présent)
 
 Lancement :
   python pipeline/vision/demo_app.py
@@ -165,9 +164,6 @@ def analyze_image(
         draw.text((x1 + 4, max(2, y1 - 14)), cands_txt, fill=(220, 30, 30))
         box_lines.append(f"- Boîte {i} `({x1},{y1},{x2},{y2})` : **{cands_txt}** (GDINO={g_sc:.2f})")
 
-    from inducks_dbi.vision import detect_cover_artist
-    art_res = detect_cover_artist(pil_img)
-
     dt = time.perf_counter() - t0
     xapp_sorted = sorted(found_xapp.keys(), key=lambda c: found_xapp[c], reverse=True)
     summary = [
@@ -175,12 +171,6 @@ def analyze_image(
         "",
         *box_lines,
     ]
-    if art_res.get("artists") or art_res.get("origins"):
-        summary.append("")
-        summary.append(f"**Style dessinateur** : `{art_res.get('artists', [])}` | **Origines** : `{art_res.get('origins', [])}`")
-    elif not (MODELS_DIR / "artist_embeddings.npz").exists():
-        summary.append("")
-        summary.append("*(Index `artist_embeddings.npz` non encore généré.)*")
 
     return annotated, isolated_img, "\n".join(summary)
 
