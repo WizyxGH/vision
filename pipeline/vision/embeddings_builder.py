@@ -7,6 +7,7 @@ import os
 import json
 import glob
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict
 import numpy as np
 import torch
@@ -92,8 +93,32 @@ def scan_reference_images(ref_dir: str) -> List[Dict[str, str]]:
     return items
 
 
-def extract_embeddings(items: List[Dict[str, str]], model, device: str = "cpu", batch_size: int = 16, isolate_bg: bool = False):
-    """Calcule les vecteurs normalisés L2 par batch (avec détourage optionnel via --isolate-bg)."""
+def _load_and_preprocess_item(item: Dict[str, str], transform, isolate_fn=None):
+    """Charge et prétraite une image pour DINOv2 (retourne (tensor, metadata) ou None en cas d'erreur)."""
+    try:
+        with Image.open(item["filepath"]) as img:
+            if isolate_fn is not None:
+                img, _, _ = isolate_fn(img, hero_code=item["hero"])
+            tensor = transform(img)
+            return tensor, {
+                "hero": item["hero"],
+                "filename": item["filename"],
+                "filepath": os.path.relpath(item["filepath"], os.path.dirname(__file__)),
+            }
+    except Exception as e:
+        print(f"\nErreur lecture image {item['filepath']}: {e}")
+        return None
+
+
+def extract_embeddings(
+    items: List[Dict[str, str]],
+    model,
+    device: str = "cpu",
+    batch_size: int = 16,
+    isolate_bg: bool = False,
+    workers: int = 1,
+):
+    """Calcule les vecteurs normalisés L2 par batch (avec préchargement multi-threads via --workers)."""
     transform = get_image_transform()
     embeddings_list = []
     metadata_list = []
@@ -102,38 +127,33 @@ def extract_embeddings(items: List[Dict[str, str]], model, device: str = "cpu", 
         from test_bg_isolation import isolate_subject
         isolate_fn = isolate_subject
 
-    for i in tqdm(range(0, len(items), batch_size), desc="Extraction embeddings"):
-        batch_items = items[i:i + batch_size]
-        tensors = []
-        valid_meta = []
+    executor = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
+    try:
+        for i in tqdm(range(0, len(items), batch_size), desc="Extraction embeddings"):
+            batch_items = items[i:i + batch_size]
+            if executor is not None:
+                results = list(executor.map(lambda it: _load_and_preprocess_item(it, transform, isolate_fn), batch_items))
+            else:
+                results = [_load_and_preprocess_item(it, transform, isolate_fn) for it in batch_items]
 
-        for item in batch_items:
-            try:
-                with Image.open(item["filepath"]) as img:
-                    if isolate_fn is not None:
-                        img, _, _ = isolate_fn(img, hero_code=item["hero"])
-                    tensor = transform(img)
-                    tensors.append(tensor)
-                    valid_meta.append({
-                        "hero": item["hero"],
-                        "filename": item["filename"],
-                        "filepath": os.path.relpath(item["filepath"], os.path.dirname(__file__))
-                    })
-            except Exception as e:
-                print(f"\nErreur lecture image {item['filepath']}: {e}")
+            tensors = [r[0] for r in results if r is not None]
+            valid_meta = [r[1] for r in results if r is not None]
 
-        if not tensors:
-            continue
+            if not tensors:
+                continue
 
-        batch_tensor = torch.stack(tensors).to(device)
-        with torch.no_grad():
-            out = model(batch_tensor)
-            # Normalisation L2 (norme = 1.0) pour que le produit scalaire == similarité cosinus
-            out = torch.nn.functional.normalize(out, p=2, dim=1)
-            emb = out.cpu().numpy()
+            batch_tensor = torch.stack(tensors).to(device)
+            with torch.no_grad():
+                out = model(batch_tensor)
+                # Normalisation L2 (norme = 1.0) pour que le produit scalaire == similarité cosinus
+                out = torch.nn.functional.normalize(out, p=2, dim=1)
+                emb = out.cpu().numpy()
 
-        embeddings_list.append(emb)
-        metadata_list.extend(valid_meta)
+            embeddings_list.append(emb)
+            metadata_list.extend(valid_meta)
+    finally:
+        if executor is not None:
+            executor.shutdown(wait=True)
 
     if embeddings_list:
         all_embeddings = np.vstack(embeddings_list)
@@ -255,6 +275,7 @@ def main():
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="Device (cpu ou cuda)")
     parser.add_argument("--sanitize-only", action="store_true", help="Ré-assainir un .npz existant sans recalculer DINOv2")
     parser.add_argument("--isolate-bg", action="store_true", help="Détourer le personnage (rembg) avant l'extraction DINOv2")
+    parser.add_argument("--workers", type=int, default=1, help="Nombre de threads pour charger/prétraiter les images en parallèle")
 
     args = parser.parse_args()
 
@@ -291,7 +312,9 @@ def main():
     model = load_dinov2_model(device=args.device)
 
     print("Début du calcul des embeddings...")
-    raw_embeddings, raw_metadata = extract_embeddings(items, model, device=args.device, batch_size=args.batch_size, isolate_bg=args.isolate_bg)
+    raw_embeddings, raw_metadata = extract_embeddings(
+        items, model, device=args.device, batch_size=args.batch_size, isolate_bg=args.isolate_bg, workers=args.workers
+    )
 
     print("Assainissement des données et calcul des prototypes (centroïdes)...")
     embeddings, metadata, prototypes, proto_heroes = sanitize_and_build_prototypes(raw_embeddings, raw_metadata)
