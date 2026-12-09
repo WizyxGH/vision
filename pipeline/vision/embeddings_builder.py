@@ -92,11 +92,15 @@ def scan_reference_images(ref_dir: str) -> List[Dict[str, str]]:
     return items
 
 
-def extract_embeddings(items: List[Dict[str, str]], model, device: str = "cpu", batch_size: int = 16):
-    """Calcule les vecteurs normalisés L2 par batch."""
+def extract_embeddings(items: List[Dict[str, str]], model, device: str = "cpu", batch_size: int = 16, isolate_bg: bool = False):
+    """Calcule les vecteurs normalisés L2 par batch (avec détourage optionnel via --isolate-bg)."""
     transform = get_image_transform()
     embeddings_list = []
     metadata_list = []
+    isolate_fn = None
+    if isolate_bg:
+        from test_bg_isolation import isolate_subject
+        isolate_fn = isolate_subject
 
     for i in tqdm(range(0, len(items), batch_size), desc="Extraction embeddings"):
         batch_items = items[i:i + batch_size]
@@ -106,6 +110,8 @@ def extract_embeddings(items: List[Dict[str, str]], model, device: str = "cpu", 
         for item in batch_items:
             try:
                 with Image.open(item["filepath"]) as img:
+                    if isolate_fn is not None:
+                        img, _, _ = isolate_fn(img, hero_code=item["hero"])
                     tensor = transform(img)
                     tensors.append(tensor)
                     valid_meta.append({
@@ -248,6 +254,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=16, help="Taille des batchs d'inférence")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="Device (cpu ou cuda)")
     parser.add_argument("--sanitize-only", action="store_true", help="Ré-assainir un .npz existant sans recalculer DINOv2")
+    parser.add_argument("--isolate-bg", action="store_true", help="Détourer le personnage (rembg) avant l'extraction DINOv2")
 
     args = parser.parse_args()
 
@@ -284,7 +291,7 @@ def main():
     model = load_dinov2_model(device=args.device)
 
     print("Début du calcul des embeddings...")
-    raw_embeddings, raw_metadata = extract_embeddings(items, model, device=args.device, batch_size=args.batch_size)
+    raw_embeddings, raw_metadata = extract_embeddings(items, model, device=args.device, batch_size=args.batch_size, isolate_bg=args.isolate_bg)
 
     print("Assainissement des données et calcul des prototypes (centroïdes)...")
     embeddings, metadata, prototypes, proto_heroes = sanitize_and_build_prototypes(raw_embeddings, raw_metadata)

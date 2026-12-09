@@ -27,6 +27,7 @@ _REMBG_SESSIONS: dict = {}
 def isolate_subject_rembg(
     img: Image.Image,
     pad: int = 8,
+    hero_code: str = "",
 ) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
     from rembg import new_session, remove
 
@@ -42,16 +43,17 @@ def isolate_subject_rembg(
 
     a_anime = _alpha("isnet-anime")
     a_gen = _alpha("isnet-general-use")
-    # isnet-anime cible le personnage dessiné ; isnet-general-use ne complète que les zones
-    # très sûres (>= 200, ex. oreilles/pieds sombres) sans ramener le décor de fond.
-    fg_mask = np.where((a_anime >= 45) | (a_gen >= 200), 255, 0).astype(np.uint8)
+    # isnet-anime cible le personnage dessiné ; isnet-general-use (>= 140) préserve
+    # les extrémités en bordure (pieds sur sable/fond clair, oreilles sombres).
+    fg_mask = np.where((a_anime >= 35) | (a_gen >= 140), 255, 0).astype(np.uint8)
 
     # Fermeture 11x11 avant remplissage pour recoller les bottes/chaussures/membres sur fond clair
     close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, close_kernel)
 
-    # Garder les composantes significatives (>= 5 % de la plus grande, pour ne pas perdre
-    # les neveux HDL) tout en écartant les logos de magazine isolés dans les 26 % du haut.
+    # Garder les composantes significatives (>= 25 %, ou >= 5 % pour HDL afin de garder les 3 neveux)
+    # tout en écartant les logos de magazine isolés dans les 32 % du haut.
+    min_ratio = 0.05 if hero_code == "HDL" else 0.25
     h_img, _ = fg_mask.shape
     contours, _ = cv2.findContours(fg_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if contours:
@@ -64,7 +66,7 @@ def isolate_subject_rembg(
         clean_mask = np.zeros_like(fg_mask)
         kept = []
         for c, ar in zip(contours, areas):
-            if ar < max(150.0, max_area * 0.05):
+            if ar < max(150.0, max_area * min_ratio):
                 continue
             _, cy, _, ch = cv2.boundingRect(c)
             if has_lower_main and (cy + ch * 0.5) <= int(h_img * 0.32):
@@ -115,10 +117,10 @@ def isolate_subject_grabcut(img: Image.Image) -> Tuple[Image.Image, Tuple[int, i
     return cropped, (x1, y1, x2, y2)
 
 
-def isolate_subject(img: Image.Image) -> Tuple[Image.Image, Tuple[int, int, int, int], str]:
+def isolate_subject(img: Image.Image, hero_code: str = "") -> Tuple[Image.Image, Tuple[int, int, int, int], str]:
     try:
         import rembg  # noqa: F401
-        isolated, box = isolate_subject_rembg(img)
+        isolated, box = isolate_subject_rembg(img, hero_code=hero_code)
         return isolated, box, "rembg"
     except ImportError:
         isolated, box = isolate_subject_grabcut(img)
@@ -148,7 +150,7 @@ def main() -> None:
 
     for hero, img_path in samples:
         orig = Image.open(img_path).convert("RGB")
-        isolated, box, method = isolate_subject(orig)
+        isolated, box, method = isolate_subject(orig, hero_code=hero)
         boxed = orig.copy()
         ImageDraw.Draw(boxed).rectangle(box, outline=(255, 0, 0), width=3)
 
