@@ -24,24 +24,31 @@ DEFAULT_DEBUG_DIR = VISION_DIR / "data" / "debug_isolated"
 _REMBG_SESSIONS: dict = {}
 
 
-def isolate_subject_rembg(img: Image.Image, model_name: str = "isnet-anime", pad: int = 8) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
+def isolate_subject_rembg(
+    img: Image.Image,
+    models: Tuple[str, ...] = ("isnet-anime", "isnet-general-use"),
+    pad: int = 12,
+) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
     from rembg import new_session, remove
 
-    sess = _REMBG_SESSIONS.get(model_name)
-    if sess is None:
-        sess = new_session(model_name)
-        _REMBG_SESSIONS[model_name] = sess
-
     orig_rgb = img.convert("RGB")
-    rgba = remove(orig_rgb.convert("RGBA"), session=sess)
-    alpha = np.array(rgba)[:, :, 3]
-    # Seuil bas (32) + remplissage complet des trous internes + dilatation 7x7 :
-    # évite toute perte de blanc intérieur (visage, plumes, chapeau) ou de bordure encrée.
-    fg_mask = (alpha >= 32).astype(np.uint8) * 255
+    orig_rgba = orig_rgb.convert("RGBA")
+    alpha_max = None
+    for model_name in models:
+        sess = _REMBG_SESSIONS.get(model_name)
+        if sess is None:
+            sess = new_session(model_name)
+            _REMBG_SESSIONS[model_name] = sess
+        a = np.array(remove(orig_rgba, session=sess))[:, :, 3]
+        alpha_max = a if alpha_max is None else np.maximum(alpha_max, a)
+
+    # Seuil bas (20) + remplissage des trous internes + dilatation 11x11 :
+    # préserve oreilles, pieds, plumes et contours noirs sans rogner les extrémités.
+    fg_mask = (alpha_max >= 20).astype(np.uint8) * 255
     contours, _ = cv2.findContours(fg_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if contours:
         cv2.drawContours(fg_mask, contours, -1, 255, thickness=cv2.FILLED)
-    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     fg_mask = cv2.dilate(fg_mask, dil_kernel, iterations=1)
 
     ys, xs = np.where(fg_mask > 0)
@@ -96,8 +103,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Test isolé de détourage sur échantillon d'images")
     parser.add_argument("--ref-dir", type=Path, default=DEFAULT_REF_DIR)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_DEBUG_DIR)
-    parser.add_argument("--heroes", nargs="+", default=["DD", "MM", "US", "HDL", "FE"])
-    parser.add_argument("--per-hero", type=int, default=3)
+    parser.add_argument("--heroes", nargs="+", default=["DD", "MM", "US", "HDL", "FE", "GO", "DA", "PK"])
+    parser.add_argument("--per-hero", type=int, default=4)
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
