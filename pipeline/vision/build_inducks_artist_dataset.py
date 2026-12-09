@@ -415,23 +415,29 @@ def stream_build_artist_embeddings(
 
     def _fetch(job: Tuple[str, str, str, str, str, str]):
         artist_i, ink_i, sc_i, kind_i, url_i, fname_i = job
-        try:
-            st, img = fetch_image_in_memory(url_i, kind=kind_i, color_only=color_only)
-            if delay > 0 and st == "ok":
-                time.sleep(delay)
-            if st != "ok" or img is None:
-                return st, None, None
-            return "ok", transform(img), {
-                "hero": artist_i,
-                "artist": artist_i,
-                "ink": ink_i,
-                "origin": extract_origin_prefix(sc_i),
-                "filename": fname_i,
-                "storycode": sc_i,
-                "kind": kind_i,
-            }
-        except Exception:
-            return "errors", None, None
+        urls_to_try = [url_i]
+        if hr and "hr.php?" in url_i and "&normalsize=1" not in url_i:
+            urls_to_try.append(f"{url_i}&normalsize=1")
+        for idx_u, candidate_url in enumerate(urls_to_try):
+            try:
+                st, img = fetch_image_in_memory(candidate_url, kind=kind_i, color_only=color_only)
+                if delay > 0 and st == "ok":
+                    time.sleep(delay)
+                if st != "ok" or img is None:
+                    return st, None, None
+                return "ok", transform(img), {
+                    "hero": artist_i,
+                    "artist": artist_i,
+                    "ink": ink_i,
+                    "origin": extract_origin_prefix(sc_i),
+                    "filename": fname_i,
+                    "storycode": sc_i,
+                    "kind": kind_i,
+                }
+            except Exception:
+                if idx_u + 1 < len(urls_to_try):
+                    continue
+                return "errors", None, None
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         for i in range(0, len(jobs), batch_size):
