@@ -1,11 +1,11 @@
-# Disney Comics Vision
+# Vision
 
 Moteur dédié de **vision par ordinateur et datasets Inducks** pour l'écosystème DisneyComicsHub (`inducks-dbi`, `Archiving-Helper`, `DisneyComicsWatcher`, `transcript`).
 
 ## Structure
 
 ```text
-disney-comics-vision/
+vision/
 ├── pipeline/
 │   ├── vision/
 │   │   ├── build_inducks_vision_dataset.py   # Collecte mono-personnage (c + i <= 1p) -> character_embeddings.npz
