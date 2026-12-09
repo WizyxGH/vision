@@ -45,10 +45,10 @@ def isolate_subject_rembg(
     a_gen = _alpha("isnet-general-use")
     # isnet-anime cible le personnage dessiné ; isnet-general-use (>= 140) préserve
     # les extrémités en bordure (pieds sur sable/fond clair, oreilles sombres).
-    fg_mask = np.where((a_anime >= 35) | (a_gen >= 140), 255, 0).astype(np.uint8)
+    fg_mask = np.where((a_anime >= 28) | (a_gen >= 110), 255, 0).astype(np.uint8)
 
-    # Fermeture 11x11 avant remplissage pour recoller les bottes/chaussures/membres sur fond clair
-    close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    # Fermeture 7x7 avant remplissage : recolle les membres/chaussures sans ponter les logos du haut
+    close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, close_kernel)
 
     # Garder les composantes significatives (>= 25 %, ou >= 5 % pour HDL afin de garder les 3 neveux)
