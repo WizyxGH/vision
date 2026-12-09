@@ -48,13 +48,22 @@ def detect_and_segment(
     box_threshold: float = 0.28,
     text_threshold: float = 0.20,
     device: str = "cpu",
+    run_sam: bool = True,
+    max_dim: int = 1024,
 ) -> Tuple[Image.Image, List[Tuple[int, int, int, int, float, str]]]:
     import torchvision.ops as tv_ops
 
     rgb = img.convert("RGB")
-    w, h = rgb.size
-    inputs = processor(images=rgb, text=prompt, return_tensors="pt").to(device)
-    with torch.no_grad():
+    orig_w, orig_h = rgb.size
+    scale = 1.0
+    if max(orig_w, orig_h) > max_dim:
+        scale = max_dim / float(max(orig_w, orig_h))
+        work_rgb = rgb.resize((int(orig_w * scale), int(orig_h * scale)), Image.Resampling.BILINEAR)
+    else:
+        work_rgb = rgb
+    w, h = work_rgb.size
+    inputs = processor(images=work_rgb, text=prompt, return_tensors="pt").to(device)
+    with torch.inference_mode():
         outputs = gdino_model(**inputs)
 
     results = processor.post_process_grounded_object_detection(
@@ -92,7 +101,15 @@ def detect_and_segment(
     kept_boxes = [kept_boxes[idx] for idx in keep_idx]
 
     bboxes_xyxy = [[b[0], b[1], b[2], b[3]] for b in kept_boxes]
-    sam_res = sam_model.predict(rgb, bboxes=bboxes_xyxy, verbose=False)
+    if not run_sam or sam_model is None:
+        scaled_boxes = [
+            (int(b[0] / scale), int(b[1] / scale), int(b[2] / scale), int(b[3] / scale), b[4], b[5])
+            for b in kept_boxes
+        ]
+        return work_rgb, scaled_boxes
+
+    with torch.inference_mode():
+        sam_res = sam_model.predict(work_rgb, bboxes=bboxes_xyxy, imgsz=512, verbose=False)
     combined_mask = np.zeros((h, w), dtype=np.uint8)
     for r in sam_res:
         if r.masks is not None:
@@ -100,15 +117,19 @@ def detect_and_segment(
                 m_u8 = (cv2.resize(m.astype(np.float32), (w, h)) > 0.5).astype(np.uint8) * 255
                 combined_mask = np.maximum(combined_mask, m_u8)
 
+    scaled_boxes = [
+        (int(b[0] / scale), int(b[1] / scale), int(b[2] / scale), int(b[3] / scale), b[4], b[5])
+        for b in kept_boxes
+    ]
     if combined_mask.max() == 0:
-        return rgb, kept_boxes
+        return work_rgb, scaled_boxes
 
-    orig_arr = np.array(rgb)
+    orig_arr = np.array(work_rgb)
     isolated_arr = np.where(combined_mask[:, :, None] > 0, orig_arr, 255).astype(np.uint8)
     ys, xs = np.where(combined_mask > 0)
     cx1, cy1, cx2, cy2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
     isolated_img = Image.fromarray(isolated_arr).crop((cx1, cy1, cx2, cy2))
-    return isolated_img, kept_boxes
+    return isolated_img, scaled_boxes
 
 
 def main() -> None:

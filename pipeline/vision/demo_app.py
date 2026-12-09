@@ -72,11 +72,55 @@ def _load_image_from_input(uploaded_file, page_num: int) -> Optional[Image.Image
     return None
 
 
+def _match_crops_batch(char_det, crops: list[Image.Image], min_score: float) -> list[Optional[tuple[str, float]]]:
+    """Encode tous les crops en un seul batch DINOv2 (2x-4x plus rapide sur CPU/GPU)."""
+    if char_det is None or not crops:
+        return [None] * len(crops)
+    from inducks_dbi.vision import MAJOR_DISNEY_CHARACTERS
+
+    tensors = torch.stack([char_det.transform(c) for c in crops]).to(char_det.device)
+    with torch.inference_mode():
+        embs = char_det.model(tensors).cpu().numpy()
+    np = char_det.np
+    norms = np.linalg.norm(embs, axis=1, keepdims=True)
+    embs = embs / np.maximum(norms, 1e-8)
+    sims_all = np.dot(embs, char_det.norm_embeddings.T)
+
+    out: list[Optional[tuple[str, float]]] = []
+    for sims in sims_all:
+        top_indices = np.argsort(sims)[::-1][:10]
+        hero_scores: dict[str, float] = {}
+        hero_counts: dict[str, int] = {}
+        for idx in top_indices:
+            sim = float(sims[idx])
+            if sim < min_score:
+                continue
+            code = str(char_det.metadata[idx].get("hero", "")).strip()
+            if not code or code == "--":
+                continue
+            hero_counts[code] = hero_counts.get(code, 0) + 1
+            boosted = sim * (1.03 if code in MAJOR_DISNEY_CHARACTERS else 1.0)
+            if boosted > hero_scores.get(code, 0.0):
+                hero_scores[code] = boosted
+        filtered = {
+            c: sc for c, sc in hero_scores.items()
+            if (c in MAJOR_DISNEY_CHARACTERS and (hero_counts.get(c, 0) >= 2 or sc >= max(min_score + 0.05, 0.77)))
+            or (hero_counts.get(c, 0) >= 3 and sc >= max(min_score + 0.06, 0.78))
+        }
+        if not filtered:
+            out.append(None)
+        else:
+            best = max(filtered, key=filtered.get)
+            out.append((best, filtered[best]))
+    return out
+
+
 def analyze_image(
     uploaded_file,
     page_num: int,
     box_threshold: float,
     min_score: float,
+    use_sam2: bool,
 ):
     pil_img = _load_image_from_input(uploaded_file, page_num)
     if pil_img is None:
@@ -90,23 +134,22 @@ def analyze_image(
     char_det = st["char_det"]
 
     isolated_img, boxes = detect_and_segment(
-        pil_img, proc, gd, sam, box_threshold=box_threshold, device=dev
+        pil_img, proc, gd, sam, box_threshold=box_threshold, device=dev, run_sam=use_sam2
     )
 
     annotated = pil_img.copy()
     draw = ImageDraw.Draw(annotated)
+    crops = [pil_img.crop((x1, y1, x2, y2)) for x1, y1, x2, y2, _, _ in boxes]
+    matches = _match_crops_batch(char_det, crops, min_score=min_score)
+
     found_xapp: dict[str, float] = {}
     box_lines: list[str] = []
-
-    for i, (x1, y1, x2, y2, g_sc, g_lbl) in enumerate(boxes, 1):
-        crop = pil_img.crop((x1, y1, x2, y2))
+    for i, ((x1, y1, x2, y2, g_sc, g_lbl), res) in enumerate(zip(boxes, matches), 1):
         hero_str = "?"
         d_sc = 0.0
-        if char_det is not None:
-            res = char_det._match_crop(crop, min_score=min_score)
-            if res:
-                hero_str, d_sc = res
-                found_xapp[hero_str] = max(found_xapp.get(hero_str, 0.0), d_sc)
+        if res:
+            hero_str, d_sc = res
+            found_xapp[hero_str] = max(found_xapp.get(hero_str, 0.0), d_sc)
         draw.rectangle((x1, y1, x2, y2), outline=(220, 30, 30), width=3)
         tag = f"{hero_str} ({d_sc:.2f})" if d_sc else f"{g_lbl} ({g_sc:.2f})"
         draw.text((x1 + 4, max(2, y1 - 14)), tag, fill=(220, 30, 30))
@@ -144,6 +187,7 @@ def build_ui() -> gr.Blocks:
                 in_page = gr.Number(value=1, precision=0, minimum=1, label="Page si CBZ (1 = couverture)")
                 in_bt = gr.Slider(0.15, 0.50, value=0.28, step=0.01, label="Seuil GroundingDINO (box_threshold)")
                 in_ms = gr.Slider(0.40, 0.85, value=0.60, step=0.01, label="Seuil DINOv2 (min_score)")
+                in_sam = gr.Checkbox(value=True, label="Détourage SAM 2 (décocher pour 2x plus rapide)")
                 btn = gr.Button("Analyser", variant="primary")
             with gr.Column(scale=2):
                 with gr.Row():
@@ -153,7 +197,7 @@ def build_ui() -> gr.Blocks:
 
         btn.click(
             fn=analyze_image,
-            inputs=[in_file, in_page, in_bt, in_ms],
+            inputs=[in_file, in_page, in_bt, in_ms, in_sam],
             outputs=[out_boxes, out_iso, out_md],
         )
     return demo
@@ -165,6 +209,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
 
+    _get_models()  # Préchargement avant ouverture de l'UI pour éviter l'attente au 1er clic
     demo = build_ui()
     demo.launch(server_port=args.port, share=args.share)
 
