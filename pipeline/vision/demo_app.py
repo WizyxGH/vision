@@ -55,30 +55,32 @@ def _get_models():
     return _STATE
 
 
-def _load_image_from_inputs(img: Optional[Image.Image], archive_file, page_num: int) -> Optional[Image.Image]:
-    if img is not None:
-        return img.convert("RGB")
-    if archive_file is not None:
-        ar_path = Path(archive_file.name if hasattr(archive_file, "name") else str(archive_file))
-        if ar_path.suffix.lower() == ".cbz":
-            with zipfile.ZipFile(ar_path, "r") as zf:
-                imgs = sorted(n for n in zf.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png", ".webp")))
-                idx = max(0, min(len(imgs) - 1, int(page_num) - 1))
-                if imgs:
-                    return Image.open(io.BytesIO(zf.read(imgs[idx]))).convert("RGB")
+def _load_image_from_input(uploaded_file, page_num: int) -> Optional[Image.Image]:
+    if uploaded_file is None:
+        return None
+    f_path = Path(uploaded_file.name if hasattr(uploaded_file, "name") else str(uploaded_file))
+    suf = f_path.suffix.lower()
+    if suf == ".cbz":
+        with zipfile.ZipFile(f_path, "r") as zf:
+            imgs = sorted(n for n in zf.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png", ".webp")))
+            idx = max(0, min(len(imgs) - 1, int(page_num) - 1))
+            if imgs:
+                return Image.open(io.BytesIO(zf.read(imgs[idx]))).convert("RGB")
+        return None
+    if suf in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+        return Image.open(f_path).convert("RGB")
     return None
 
 
 def analyze_image(
-    img: Optional[Image.Image],
-    archive_file,
+    uploaded_file,
     page_num: int,
     box_threshold: float,
     min_score: float,
 ):
-    pil_img = _load_image_from_inputs(img, archive_file, page_num)
+    pil_img = _load_image_from_input(uploaded_file, page_num)
     if pil_img is None:
-        return None, None, "Dépose une image ou une archive `.cbz`."
+        return None, None, "Dépose une image (`.jpg`, `.png`, `.webp`) ou une archive `.cbz`."
 
     t0 = time.perf_counter()
     st = _get_models()
@@ -135,9 +137,11 @@ def build_ui() -> gr.Blocks:
         gr.Markdown("# Disney Comics Vision\nTestez en direct **GroundingDINO + SAM 2 + DINOv2** sur n'importe quelle couverture ou illustration.")
         with gr.Row():
             with gr.Column(scale=1):
-                in_img = gr.Image(type="pil", label="Image (JPG / PNG / WebP)")
-                in_cbz = gr.File(label="Ou archive CBZ", file_types=[".cbz"])
-                in_page = gr.Number(value=1, precision=0, minimum=1, label="Page du CBZ (1 = couverture)")
+                in_file = gr.File(
+                    label="Image ou archive CBZ",
+                    file_types=[".jpg", ".jpeg", ".png", ".webp", ".bmp", ".cbz"],
+                )
+                in_page = gr.Number(value=1, precision=0, minimum=1, label="Page si CBZ (1 = couverture)")
                 in_bt = gr.Slider(0.15, 0.50, value=0.28, step=0.01, label="Seuil GroundingDINO (box_threshold)")
                 in_ms = gr.Slider(0.40, 0.85, value=0.60, step=0.01, label="Seuil DINOv2 (min_score)")
                 btn = gr.Button("Analyser", variant="primary")
@@ -149,7 +153,7 @@ def build_ui() -> gr.Blocks:
 
         btn.click(
             fn=analyze_image,
-            inputs=[in_img, in_cbz, in_page, in_bt, in_ms],
+            inputs=[in_file, in_page, in_bt, in_ms],
             outputs=[out_boxes, out_iso, out_md],
         )
     return demo
