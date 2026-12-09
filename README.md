@@ -40,4 +40,8 @@ python pipeline\vision\embeddings_builder.py --out pipeline\models\character_emb
 
 # 4. Benchmark de non-régression
 python pipeline\vision\benchmark_vision.py
+
+# 5. Interface web interactive (glisser-déposer image ou CBZ)
+python pipeline\vision\demo_app.py
+python pipeline\vision\demo_app.py --share   # lien public partageable
 ```
