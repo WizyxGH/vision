@@ -49,7 +49,7 @@ def detect_and_segment(
     text_threshold: float = 0.20,
     device: str = "cpu",
     run_sam: bool = True,
-    max_dim: int = 1024,
+    max_dim: int = 1600,
 ) -> Tuple[Image.Image, List[Tuple[int, int, int, int, float, str]]]:
     import torchvision.ops as tv_ops
 
