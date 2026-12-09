@@ -112,21 +112,22 @@ def detect_and_segment(
         sam_res = sam_model.predict(work_rgb, bboxes=bboxes_xyxy, imgsz=768, verbose=False)
     combined_mask = np.zeros((h, w), dtype=np.uint8)
     close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    dil_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     for r in sam_res:
         if r.masks is not None:
             for m in r.masks.data.cpu().numpy():
                 m_u8 = (cv2.resize(m.astype(np.float32), (w, h)) > 0.5).astype(np.uint8) * 255
                 m_u8 = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, close_k)
-                # Garder uniquement la composante principale du masque de cette boîte (supprime les fragments de décor)
-                cnts, _ = cv2.findContours(m_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                if cnts:
-                    areas = [cv2.contourArea(c) for c in cnts]
-                    max_a = max(areas)
-                    clean_m = np.zeros_like(m_u8)
-                    kept_c = [c for c, ar in zip(cnts, areas) if ar >= max(120.0, max_a * 0.08)]
-                    if kept_c:
-                        cv2.drawContours(clean_m, kept_c, -1, 255, thickness=cv2.FILLED)
-                        m_u8 = clean_m
+                # Garder uniquement les composantes connexes principales sans reboucher les trous internes
+                # (ex. fond entre les jambes ou dans l'anse du sac), puis dilater de 2-3 px pour les cils.
+                num_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(m_u8, connectivity=8)
+                if num_lbl > 1:
+                    areas = stats[1:, cv2.CC_STAT_AREA]
+                    max_a = float(areas.max())
+                    keep_lbls = [idx + 1 for idx, ar in enumerate(areas) if ar >= max(120.0, max_a * 0.08)]
+                    if keep_lbls:
+                        clean_m = np.isin(lbl_map, keep_lbls).astype(np.uint8) * 255
+                        m_u8 = cv2.dilate(clean_m, dil_k, iterations=1)
                 combined_mask = np.maximum(combined_mask, m_u8)
 
     scaled_boxes = [
