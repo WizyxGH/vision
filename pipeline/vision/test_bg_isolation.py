@@ -32,20 +32,27 @@ def isolate_subject_rembg(img: Image.Image, model_name: str = "isnet-anime", pad
         sess = new_session(model_name)
         _REMBG_SESSIONS[model_name] = sess
 
-    rgba = remove(img.convert("RGBA"), session=sess)
-    arr = np.array(rgba)
-    alpha = arr[:, :, 3]
-    ys, xs = np.where(alpha > 20)
-    h, w = alpha.shape
+    orig_rgb = img.convert("RGB")
+    rgba = remove(orig_rgb.convert("RGBA"), session=sess)
+    alpha = np.array(rgba)[:, :, 3]
+    # Masque binaire + fermeture morphologique pour garder 100 % des pixels d'origine nets
+    # sans délavage ni trous dans les zones blanches (visage, plumes, yeux).
+    fg_mask = (alpha >= 96).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, kernel)
+
+    ys, xs = np.where(fg_mask > 0)
+    h, w = fg_mask.shape
     if len(xs) == 0 or len(ys) == 0:
-        return img.convert("RGB"), (0, 0, w, h)
+        return orig_rgb, (0, 0, w, h)
     x1 = max(0, int(xs.min()) - pad)
     y1 = max(0, int(ys.min()) - pad)
     x2 = min(w, int(xs.max()) + 1 + pad)
     y2 = min(h, int(ys.max()) + 1 + pad)
-    white = Image.new("RGB", rgba.size, (255, 255, 255))
-    white.paste(rgba, mask=rgba.split()[3])
-    return white.crop((x1, y1, x2, y2)), (x1, y1, x2, y2)
+
+    orig_arr = np.array(orig_rgb)
+    out_arr = np.where(fg_mask[:, :, None] > 0, orig_arr, 255).astype(np.uint8)
+    return Image.fromarray(out_arr).crop((x1, y1, x2, y2)), (x1, y1, x2, y2)
 
 
 def isolate_subject_grabcut(img: Image.Image) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
