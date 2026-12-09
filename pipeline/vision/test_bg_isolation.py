@@ -58,7 +58,7 @@ def isolate_subject_rembg(
         areas = [cv2.contourArea(c) for c in contours]
         max_area = max(areas) if areas else 0.0
         has_lower_main = any(
-            ar >= max_area * 0.35 and (cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3]) > int(h_img * 0.28)
+            ar >= max_area * 0.35 and (cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3] * 0.5) > int(h_img * 0.35)
             for c, ar in zip(contours, areas)
         )
         clean_mask = np.zeros_like(fg_mask)
@@ -67,7 +67,7 @@ def isolate_subject_rembg(
             if ar < max(150.0, max_area * 0.05):
                 continue
             _, cy, _, ch = cv2.boundingRect(c)
-            if has_lower_main and (cy + ch) <= int(h_img * 0.27):
+            if has_lower_main and (cy + ch * 0.5) <= int(h_img * 0.32):
                 continue
             kept.append(c)
         if kept:
