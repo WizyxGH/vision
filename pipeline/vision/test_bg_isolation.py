@@ -46,13 +46,30 @@ def isolate_subject_rembg(
     # très sûres (>= 200, ex. oreilles/pieds sombres) sans ramener le décor de fond.
     fg_mask = np.where((a_anime >= 45) | (a_gen >= 200), 255, 0).astype(np.uint8)
 
-    # Ne garder que les composantes principales (>= 12 % de la plus grande) et remplir leurs trous internes
+    # Fermeture 11x11 avant remplissage pour recoller les bottes/chaussures/membres sur fond clair
+    close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, close_kernel)
+
+    # Garder les composantes significatives (>= 5 % de la plus grande, pour ne pas perdre
+    # les neveux HDL) tout en écartant les logos de magazine isolés dans les 26 % du haut.
+    h_img, _ = fg_mask.shape
     contours, _ = cv2.findContours(fg_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if contours:
         areas = [cv2.contourArea(c) for c in contours]
         max_area = max(areas) if areas else 0.0
+        has_lower_main = any(
+            ar >= max_area * 0.35 and (cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3]) > int(h_img * 0.28)
+            for c, ar in zip(contours, areas)
+        )
         clean_mask = np.zeros_like(fg_mask)
-        kept = [c for c, ar in zip(contours, areas) if ar >= max(150.0, max_area * 0.12)]
+        kept = []
+        for c, ar in zip(contours, areas):
+            if ar < max(150.0, max_area * 0.05):
+                continue
+            _, cy, _, ch = cv2.boundingRect(c)
+            if has_lower_main and (cy + ch) <= int(h_img * 0.27):
+                continue
+            kept.append(c)
         if kept:
             cv2.drawContours(clean_mask, kept, -1, 255, thickness=cv2.FILLED)
             fg_mask = clean_mask
