@@ -145,10 +145,12 @@ def detect_and_segment(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Test GroundingDINO + SAM 2 sur cas difficiles")
+    parser = argparse.ArgumentParser(description="Test GroundingDINO + SAM 2 sur cas difficiles et échantillon")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--box-thresh", type=float, default=0.28)
     parser.add_argument("--text-thresh", type=float, default=0.20)
+    parser.add_argument("--heroes", nargs="+", default=["DD", "MM", "US", "HDL", "FE", "GO", "DA", "PK"])
+    parser.add_argument("--per-hero", type=int, default=2)
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -169,6 +171,22 @@ def main() -> None:
     for name, p in fixed:
         if p.exists():
             samples.append((name, Image.open(p).convert("RGB")))
+
+    seen_names = {n for n, _ in samples}
+    for hero in args.heroes:
+        hd = DEFAULT_REF_DIR / hero
+        if not hd.exists():
+            continue
+        added = 0
+        for p in sorted(hd.glob("*.jpg")):
+            sname = f"{hero}_{p.stem}"
+            if sname in seen_names:
+                continue
+            samples.append((sname, Image.open(p).convert("RGB")))
+            seen_names.add(sname)
+            added += 1
+            if added >= args.per_hero:
+                break
 
     jm_cbz = Path(r"C:\Users\starl\Downloads\fr_JM_3886-87.cbz")
     if jm_cbz.exists():
