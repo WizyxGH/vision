@@ -26,29 +26,38 @@ _REMBG_SESSIONS: dict = {}
 
 def isolate_subject_rembg(
     img: Image.Image,
-    models: Tuple[str, ...] = ("isnet-anime", "isnet-general-use"),
-    pad: int = 12,
+    pad: int = 8,
 ) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
     from rembg import new_session, remove
 
     orig_rgb = img.convert("RGB")
     orig_rgba = orig_rgb.convert("RGBA")
-    alpha_max = None
-    for model_name in models:
+
+    def _alpha(model_name: str) -> np.ndarray:
         sess = _REMBG_SESSIONS.get(model_name)
         if sess is None:
             sess = new_session(model_name)
             _REMBG_SESSIONS[model_name] = sess
-        a = np.array(remove(orig_rgba, session=sess))[:, :, 3]
-        alpha_max = a if alpha_max is None else np.maximum(alpha_max, a)
+        return np.array(remove(orig_rgba, session=sess))[:, :, 3]
 
-    # Seuil bas (20) + remplissage des trous internes + dilatation 11x11 :
-    # préserve oreilles, pieds, plumes et contours noirs sans rogner les extrémités.
-    fg_mask = (alpha_max >= 20).astype(np.uint8) * 255
+    a_anime = _alpha("isnet-anime")
+    a_gen = _alpha("isnet-general-use")
+    # isnet-anime cible le personnage dessiné ; isnet-general-use ne complète que les zones
+    # très sûres (>= 200, ex. oreilles/pieds sombres) sans ramener le décor de fond.
+    fg_mask = np.where((a_anime >= 45) | (a_gen >= 200), 255, 0).astype(np.uint8)
+
+    # Ne garder que les composantes principales (>= 12 % de la plus grande) et remplir leurs trous internes
     contours, _ = cv2.findContours(fg_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if contours:
-        cv2.drawContours(fg_mask, contours, -1, 255, thickness=cv2.FILLED)
-    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+        areas = [cv2.contourArea(c) for c in contours]
+        max_area = max(areas) if areas else 0.0
+        clean_mask = np.zeros_like(fg_mask)
+        kept = [c for c, ar in zip(contours, areas) if ar >= max(150.0, max_area * 0.12)]
+        if kept:
+            cv2.drawContours(clean_mask, kept, -1, 255, thickness=cv2.FILLED)
+            fg_mask = clean_mask
+
+    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     fg_mask = cv2.dilate(fg_mask, dil_kernel, iterations=1)
 
     ys, xs = np.where(fg_mask > 0)
