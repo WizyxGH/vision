@@ -72,10 +72,11 @@ def _load_image_from_input(uploaded_file, page_num: int) -> Optional[Image.Image
     return None
 
 
-def _match_crops_batch(char_det, crops: list[Image.Image], min_score: float) -> list[Optional[tuple[str, float]]]:
-    """Encode tous les crops en un seul batch DINOv2 (2x-4x plus rapide sur CPU/GPU)."""
+def _match_crops_batch(char_det, crops: list[Image.Image], min_score: float) -> list[list[tuple[str, float]]]:
+    """Encode tous les crops en un seul batch DINOv2 et classe par moyenne top-3 par personnage
+    (évite que DD écrase HDL par simple volume d'exemples dans l'index)."""
     if char_det is None or not crops:
-        return [None] * len(crops)
+        return [[] for _ in crops]
     from inducks_dbi.vision import MAJOR_DISNEY_CHARACTERS
 
     tensors = torch.stack([char_det.transform(c) for c in crops]).to(char_det.device)
@@ -86,11 +87,11 @@ def _match_crops_batch(char_det, crops: list[Image.Image], min_score: float) -> 
     embs = embs / np.maximum(norms, 1e-8)
     sims_all = np.dot(embs, char_det.norm_embeddings.T)
 
-    out: list[Optional[tuple[str, float]]] = []
+    out: list[list[tuple[str, float]]] = []
     for sims in sims_all:
-        top_indices = np.argsort(sims)[::-1][:10]
-        hero_scores: dict[str, float] = {}
-        hero_counts: dict[str, int] = {}
+        # Regrouper les 50 meilleurs voisins par personnage et scorer par moyenne des 3 meilleurs
+        top_indices = np.argsort(sims)[::-1][:50]
+        by_hero: dict[str, list[float]] = {}
         for idx in top_indices:
             sim = float(sims[idx])
             if sim < min_score:
@@ -98,20 +99,28 @@ def _match_crops_batch(char_det, crops: list[Image.Image], min_score: float) -> 
             code = str(char_det.metadata[idx].get("hero", "")).strip()
             if not code or code == "--":
                 continue
-            hero_counts[code] = hero_counts.get(code, 0) + 1
-            boosted = sim * (1.03 if code in MAJOR_DISNEY_CHARACTERS else 1.0)
-            if boosted > hero_scores.get(code, 0.0):
-                hero_scores[code] = boosted
-        filtered = {
-            c: sc for c, sc in hero_scores.items()
-            if (c in MAJOR_DISNEY_CHARACTERS and (hero_counts.get(c, 0) >= 2 or sc >= max(min_score + 0.05, 0.77)))
-            or (hero_counts.get(c, 0) >= 3 and sc >= max(min_score + 0.06, 0.78))
-        }
-        if not filtered:
-            out.append(None)
-        else:
-            best = max(filtered, key=filtered.get)
-            out.append((best, filtered[best]))
+            by_hero.setdefault(code, []).append(sim)
+
+        scored: dict[str, float] = {}
+        for code, vals in by_hero.items():
+            if code in MAJOR_DISNEY_CHARACTERS and (len(vals) >= 2 or vals[0] >= max(min_score + 0.05, 0.77)):
+                top3 = sorted(vals, reverse=True)[:3]
+                scored[code] = sum(top3) / len(top3)
+            elif len(vals) >= 3 and vals[0] >= max(min_score + 0.06, 0.78):
+                top3 = sorted(vals, reverse=True)[:3]
+                scored[code] = sum(top3) / len(top3)
+
+        if not scored:
+            out.append([])
+            continue
+        ranked = sorted(scored.items(), key=lambda x: x[1], reverse=True)
+        best_sc = ranked[0][1]
+        # Garder le meilleur + les co-candidats majeurs très proches (<= 0.025 d'écart)
+        kept = [
+            (c, sc) for c, sc in ranked[:3]
+            if c == ranked[0][0] or (c in MAJOR_DISNEY_CHARACTERS and (best_sc - sc) <= 0.025)
+        ]
+        out.append(kept)
     return out
 
 
@@ -144,16 +153,15 @@ def analyze_image(
 
     found_xapp: dict[str, float] = {}
     box_lines: list[str] = []
-    for i, ((x1, y1, x2, y2, g_sc, g_lbl), res) in enumerate(zip(boxes, matches), 1):
-        hero_str = "?"
-        d_sc = 0.0
-        if res:
-            hero_str, d_sc = res
-            found_xapp[hero_str] = max(found_xapp.get(hero_str, 0.0), d_sc)
+    for i, ((x1, y1, x2, y2, g_sc, g_lbl), cands) in enumerate(zip(boxes, matches), 1):
+        hero_str = cands[0][0] if cands else "?"
+        d_sc = cands[0][1] if cands else 0.0
+        for hc, hsc in cands:
+            found_xapp[hc] = max(found_xapp.get(hc, 0.0), hsc)
         draw.rectangle((x1, y1, x2, y2), outline=(220, 30, 30), width=3)
-        tag = f"{hero_str} ({d_sc:.2f})" if d_sc else f"{g_lbl} ({g_sc:.2f})"
-        draw.text((x1 + 4, max(2, y1 - 14)), tag, fill=(220, 30, 30))
-        box_lines.append(f"- Boîte {i} `({x1},{y1},{x2},{y2})` : **{hero_str}** (DINOv2={d_sc:.2f}, GDINO={g_sc:.2f})")
+        cands_txt = ", ".join(f"{c}({s:.2f})" for c, s in cands) if cands else f"{g_lbl} ({g_sc:.2f})"
+        draw.text((x1 + 4, max(2, y1 - 14)), cands_txt, fill=(220, 30, 30))
+        box_lines.append(f"- Boîte {i} `({x1},{y1},{x2},{y2})` : **{cands_txt}** (GDINO={g_sc:.2f})")
 
     from inducks_dbi.vision import detect_cover_artist
     art_res = detect_cover_artist(pil_img)
