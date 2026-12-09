@@ -29,6 +29,7 @@ if str(VISION_DIR) not in sys.path:
 from build_inducks_vision_dataset import (
     DEFAULT_REF_DIR as HERO_REF_DIR,
     download_and_prepare,
+    fetch_image_in_memory,
     find_default_db,
     resolve_inducks_scan_url,
 )
@@ -150,6 +151,7 @@ def build_artist_dataset(
     delay: float = 0.0,
     workers: int = 8,
     dry_run: bool = False,
+    hr: bool = False,
 ) -> Tuple[dict, Dict[str, dict]]:
     """Collecte les scans mono-dessinateur en parallèle et enregistre leurs métadonnées d'origine."""
     conn = sqlite3.connect(str(db_path))
@@ -181,7 +183,7 @@ def build_artist_dataset(
             seen_urls: set[str] = set()
             tasks: list[Tuple[str, str, str, Path, str]] = []
             for sc, kind, sitecode, raw_url, ink in rows:
-                url = resolve_inducks_scan_url(sitecode, raw_url)
+                url = resolve_inducks_scan_url(sitecode, raw_url, hr=hr)
                 if not url or url in seen_urls:
                     continue
                 seen_urls.add(url)
@@ -324,6 +326,13 @@ def build_artist_index(ref_dir: Path, out_npz: Path, item_meta_map: Dict[str, di
         embs = old_embs
         meta = old_meta
 
+    _save_artist_npz(embs, meta, out_npz)
+
+
+def _save_artist_npz(embs, meta: list, out_npz: Path) -> None:
+    """Calcule les centroïdes artiste/origine et sauvegarde artist_embeddings.npz."""
+    import numpy as np
+
     def _centroids(key: str) -> Tuple[np.ndarray, List[str]]:
         groups: Dict[str, List[int]] = {}
         for idx, m in enumerate(meta):
@@ -357,6 +366,104 @@ def build_artist_index(ref_dir: Path, out_npz: Path, item_meta_map: Dict[str, di
     print(f"Index dessinateurs sauvegardé : {embs.shape}, {len(artist_labels)} dessinateurs, {len(origin_labels)} origines -> {out_npz}")
 
 
+def stream_build_artist_embeddings(
+    db_path: Path,
+    out_npz: Path,
+    artists: Iterable[str],
+    per_artist: int = 150,
+    color_only: bool = True,
+    delay: float = 0.0,
+    workers: int = 12,
+    batch_size: int = 32,
+    hr: bool = False,
+) -> None:
+    """Télécharge en RAM par lots, calcule les embeddings artiste/origine et sauvegarde uniquement le .npz."""
+    import numpy as np
+    import torch
+    import embeddings_builder as eb
+
+    artist_list = list(artists)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        scans_by_artist = query_all_mono_artist_scans(conn, artist_list, per_artist=per_artist)
+    finally:
+        conn.close()
+
+    jobs: List[Tuple[str, str, str, str, str, str]] = []
+    for artist in artist_list:
+        seen_urls: set[str] = set()
+        for sc, kind, sitecode, raw_url, ink in scans_by_artist.get(artist, []):
+            url = resolve_inducks_scan_url(sitecode, raw_url, hr=hr)
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            safe_sc = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in (sc or "")).strip("_")
+            if not safe_sc:
+                safe_sc = hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
+            jobs.append((artist, ink, sc, kind, url, f"{safe_sc}.jpg"))
+
+    print(f"Mode streaming artistes ({'HR' if hr else 'normalsize'}) : {len(jobs)} scan(s) sans écriture disque.")
+    if not jobs:
+        return
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = eb.load_dinov2_model(device=device)
+    transform = eb.get_image_transform()
+    embs_list = []
+    meta_list = []
+    stats = {"ok": 0, "skipped_bw": 0, "skipped_small": 0, "errors": 0}
+
+    def _fetch(job: Tuple[str, str, str, str, str, str]):
+        artist_i, ink_i, sc_i, kind_i, url_i, fname_i = job
+        try:
+            st, img = fetch_image_in_memory(url_i, kind=kind_i, color_only=color_only)
+            if delay > 0 and st == "ok":
+                time.sleep(delay)
+            if st != "ok" or img is None:
+                return st, None, None
+            return "ok", transform(img), {
+                "hero": artist_i,
+                "artist": artist_i,
+                "ink": ink_i,
+                "origin": extract_origin_prefix(sc_i),
+                "filename": fname_i,
+                "storycode": sc_i,
+                "kind": kind_i,
+            }
+        except Exception:
+            return "errors", None, None
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for i in range(0, len(jobs), batch_size):
+            chunk = jobs[i:i + batch_size]
+            results = list(pool.map(_fetch, chunk))
+            tensors = []
+            chunk_meta = []
+            for st, tensor, m in results:
+                stats[st] = stats.get(st, 0) + 1
+                if st == "ok" and tensor is not None:
+                    tensors.append(tensor)
+                    chunk_meta.append(m)
+            if tensors:
+                batch_t = torch.stack(tensors).to(device)
+                with torch.no_grad():
+                    out = torch.nn.functional.normalize(model(batch_t), p=2, dim=1)
+                    embs_list.append(out.cpu().numpy())
+                meta_list.extend(chunk_meta)
+            done = min(i + batch_size, len(jobs))
+            if done == len(jobs) or (i // batch_size) % 5 == 0:
+                print(
+                    f"\r  [stream] {done}/{len(jobs)} | ok={stats['ok']} bw={stats['skipped_bw']} err={stats['errors']}   ",
+                    end="",
+                    flush=True,
+                )
+    print(flush=True)
+    if not embs_list:
+        print("Aucun embedding valide extrait pour les dessinateurs.")
+        return
+    _save_artist_npz(np.vstack(embs_list), meta_list, out_npz)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Construit le dataset visuel par dessinateur et origine Inducks (<= 1 page mono-auteur)."
@@ -372,6 +479,9 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Afficher uniquement les comptages")
     parser.add_argument("--build-index", action="store_true", help="Mettre à jour artist_embeddings.npz (incrémental)")
     parser.add_argument("--force-rebuild", action="store_true", help="Recalculer artist_embeddings.npz depuis zéro")
+    parser.add_argument("--hr", action="store_true", help="Télécharger les scans en haute résolution (sans &normalsize=1)")
+    parser.add_argument("--stream", action="store_true", help="Calculer artist_embeddings.npz en streaming RAM sans stocker les images sur disque")
+    parser.add_argument("--batch-size", type=int, default=32, help="Taille des batchs DINOv2 en mode --stream (défaut: 32)")
     args = parser.parse_args()
 
     if not args.db or not args.db.exists():
@@ -385,6 +495,20 @@ def main() -> None:
         conn.close()
     print(f"Dessinateurs découverts (>= {args.min_scans} scans mono-auteur) : {len(artists)}")
 
+    if args.stream and not args.dry_run:
+        stream_build_artist_embeddings(
+            db_path=args.db,
+            out_npz=args.out,
+            artists=artists,
+            per_artist=args.per_artist,
+            color_only=not args.include_bw,
+            delay=args.delay,
+            workers=args.workers,
+            batch_size=args.batch_size,
+            hr=args.hr,
+        )
+        return
+
     stats, meta_map = build_artist_dataset(
         db_path=args.db,
         ref_dir=args.ref_dir,
@@ -394,6 +518,7 @@ def main() -> None:
         delay=args.delay,
         workers=args.workers,
         dry_run=args.dry_run,
+        hr=args.hr,
     )
     print(f"Résumé collecte : {stats}")
 

@@ -50,13 +50,14 @@ def find_default_db() -> Optional[Path]:
     return None
 
 
-def resolve_inducks_scan_url(sitecode: str, raw_url: str) -> str:
+def resolve_inducks_scan_url(sitecode: str, raw_url: str, hr: bool = False) -> str:
     """Construit l'URL de téléchargement Inducks/outducks à partir de inducks_entryurl."""
     path = (raw_url or "").strip().lstrip("/")
     if not path:
         return ""
     if sitecode == "webusers":
-        return f"https://inducks.org/hr.php?image=https://outducks.org/webusers/webusers/{path}&normalsize=1"
+        base = f"https://inducks.org/hr.php?image=https://outducks.org/webusers/webusers/{path}"
+        return base if hr else f"{base}&normalsize=1"
     return f"https://outducks.org/{sitecode}/{path}"
 
 
@@ -144,6 +145,28 @@ def query_all_mono_character_scans(
     return out
 
 
+def fetch_image_in_memory(
+    url: str,
+    kind: str,
+    color_only: bool = True,
+    cover_top_crop: float = 0.0,
+    timeout: float = 12.0,
+) -> Tuple[str, Optional[Image.Image]]:
+    """Télécharge et filtre un scan en mémoire sans l'écrire sur disque."""
+    req = urllib.request.Request(url, headers={"User-Agent": "DisneyComicsHub-VisionDataset/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    if color_only and is_mostly_grayscale(img):
+        return "skipped_bw", None
+    w, h = img.size
+    if w < 100 or h < 100:
+        return "skipped_small", None
+    if kind == "c" and cover_top_crop > 0.0:
+        img = img.crop((0, int(h * cover_top_crop), w, h))
+    return "ok", img
+
+
 def download_and_prepare(
     url: str,
     dest_path: Path,
@@ -155,17 +178,11 @@ def download_and_prepare(
     """Télécharge un scan et l'enregistre en JPEG (recadrage haut optionnel via --cover-top-crop)."""
     if dest_path.exists():
         return "cached"
-    req = urllib.request.Request(url, headers={"User-Agent": "DisneyComicsHub-VisionDataset/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
-    if color_only and is_mostly_grayscale(img):
-        return "skipped_bw"
-    w, h = img.size
-    if w < 100 or h < 100:
-        return "skipped_small"
-    if kind == "c" and cover_top_crop > 0.0:
-        img = img.crop((0, int(h * cover_top_crop), w, h))
+    st, img = fetch_image_in_memory(
+        url, kind=kind, color_only=color_only, cover_top_crop=cover_top_crop, timeout=timeout
+    )
+    if st != "ok" or img is None:
+        return st
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(dest_path, format="JPEG", quality=92)
     return "downloaded"
@@ -181,6 +198,7 @@ def build_dataset(
     delay: float = 0.0,
     workers: int = 8,
     dry_run: bool = False,
+    hr: bool = False,
 ) -> dict:
     """Collecte les scans mono-personnage (c + i <= 1 page) depuis Inducks en parallèle et incrémentalement."""
     conn = sqlite3.connect(str(db_path))
@@ -214,7 +232,7 @@ def build_dataset(
             expected_fnames: set[str] = set()
             tasks: list[Tuple[str, str, str, Path, str]] = []
             for sc, kind, sitecode, raw_url in rows:
-                url = resolve_inducks_scan_url(sitecode, raw_url)
+                url = resolve_inducks_scan_url(sitecode, raw_url, hr=hr)
                 if not url or url in seen_urls:
                     continue
                 seen_urls.add(url)
@@ -352,6 +370,113 @@ def update_embeddings_incremental(ref_dir: Path, out_npz: Path) -> None:
     eb.main()
 
 
+def stream_build_embeddings(
+    db_path: Path,
+    out_npz: Path,
+    heroes: Iterable[str],
+    per_hero: int = 0,
+    color_only: bool = True,
+    cover_top_crop: float = 0.0,
+    delay: float = 0.0,
+    workers: int = 12,
+    batch_size: int = 32,
+    hr: bool = False,
+) -> None:
+    """Télécharge en RAM par lots, calcule les embeddings DINOv2 et sauvegarde uniquement le .npz (0 image sur disque)."""
+    import json
+    import numpy as np
+    import torch
+    import embeddings_builder as eb
+
+    heroes_list = list(heroes)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        all_scans = query_all_mono_hero_scans(conn, heroes_list, per_hero=per_hero)
+    finally:
+        conn.close()
+
+    jobs: List[Tuple[str, str, str, str, str]] = []
+    for hero in heroes_list:
+        seen_urls: set[str] = set()
+        for sc, kind, sitecode, raw_url in all_scans.get(hero, []):
+            url = resolve_inducks_scan_url(sitecode, raw_url, hr=hr)
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            safe_sc = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in (sc or "")).strip("_")
+            if not safe_sc:
+                safe_sc = hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
+            jobs.append((hero, sc, kind, url, f"{safe_sc}.jpg"))
+
+    print(f"Mode streaming ({'HR' if hr else 'normalsize'}) : {len(jobs)} scan(s) à traiter sans écriture disque.")
+    if not jobs:
+        return
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = eb.load_dinov2_model(device=device)
+    transform = eb.get_image_transform()
+    embs_list = []
+    meta_list = []
+    stats = {"ok": 0, "skipped_bw": 0, "skipped_small": 0, "errors": 0}
+
+    def _fetch(job: Tuple[str, str, str, str, str]):
+        hero_i, sc_i, kind_i, url_i, fname_i = job
+        try:
+            st, img = fetch_image_in_memory(
+                url_i, kind=kind_i, color_only=color_only, cover_top_crop=cover_top_crop
+            )
+            if delay > 0 and st == "ok":
+                time.sleep(delay)
+            if st != "ok" or img is None:
+                return st, None, None
+            return "ok", transform(img), {"hero": hero_i, "filename": fname_i, "storycode": sc_i, "kind": kind_i}
+        except Exception:
+            return "errors", None, None
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for i in range(0, len(jobs), batch_size):
+            chunk = jobs[i:i + batch_size]
+            results = list(pool.map(_fetch, chunk))
+            tensors = []
+            chunk_meta = []
+            for st, tensor, m in results:
+                stats[st] = stats.get(st, 0) + 1
+                if st == "ok" and tensor is not None:
+                    tensors.append(tensor)
+                    chunk_meta.append(m)
+            if tensors:
+                batch_t = torch.stack(tensors).to(device)
+                with torch.no_grad():
+                    out = torch.nn.functional.normalize(model(batch_t), p=2, dim=1)
+                    embs_list.append(out.cpu().numpy())
+                meta_list.extend(chunk_meta)
+            done = min(i + batch_size, len(jobs))
+            if done == len(jobs) or (i // batch_size) % 5 == 0:
+                print(
+                    f"\r  [stream] {done}/{len(jobs)} | ok={stats['ok']} bw={stats['skipped_bw']} err={stats['errors']}   ",
+                    end="",
+                    flush=True,
+                )
+    print(flush=True)
+    if not embs_list:
+        print("Aucun embedding valide extrait.")
+        return
+
+    raw_embs = np.vstack(embs_list)
+    embeddings, metadata, prototypes, proto_heroes = eb.sanitize_and_build_prototypes(raw_embs, meta_list)
+    if out_npz.exists():
+        shutil.copy2(out_npz, out_npz.with_suffix(".npz.bak"))
+    out_npz.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        str(out_npz),
+        embeddings=embeddings,
+        metadata=json.dumps(metadata, ensure_ascii=False),
+        prototypes=prototypes,
+        prototype_heroes=json.dumps(proto_heroes, ensure_ascii=False),
+    )
+    print(f"Index streaming sauvegardé : {embeddings.shape} ({len(proto_heroes)} persos) -> {out_npz}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Construit le dataset visuel Inducks (couvertures + illustrations <= 1 page mono-personnage)."
@@ -370,6 +495,9 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Afficher uniquement les comptages sans télécharger")
     parser.add_argument("--build-index", action="store_true", help="Mettre à jour character_embeddings.npz (incrémental si déjà présent)")
     parser.add_argument("--force-rebuild", action="store_true", help="Recalculer tout character_embeddings.npz depuis zéro")
+    parser.add_argument("--hr", action="store_true", help="Télécharger les scans en haute résolution (sans &normalsize=1)")
+    parser.add_argument("--stream", action="store_true", help="Calculer le .npz en streaming RAM sans stocker les images sur disque")
+    parser.add_argument("--batch-size", type=int, default=32, help="Taille des batchs DINOv2 en mode --stream (défaut: 32)")
     args = parser.parse_args()
 
     if not args.db or not args.db.exists():
@@ -386,6 +514,21 @@ def main() -> None:
         print(f"Personnages découverts (>= {args.min_scans} scans) : {len(heroes_list)}")
 
     print(f"Base Inducks : {args.db}")
+    if args.stream and not args.dry_run:
+        stream_build_embeddings(
+            db_path=args.db,
+            out_npz=args.out,
+            heroes=heroes_list,
+            per_hero=args.per_hero,
+            color_only=not args.include_bw,
+            cover_top_crop=args.cover_top_crop,
+            delay=args.delay,
+            workers=args.workers,
+            batch_size=args.batch_size,
+            hr=args.hr,
+        )
+        return
+
     print(f"Dossier références : {args.ref_dir}")
     stats = build_dataset(
         db_path=args.db,
@@ -397,6 +540,7 @@ def main() -> None:
         delay=args.delay,
         workers=args.workers,
         dry_run=args.dry_run,
+        hr=args.hr,
     )
     print(f"Résumé collecte : {stats}")
 
