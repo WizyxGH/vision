@@ -442,7 +442,13 @@ def stream_build_embeddings(
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         for i in range(0, len(jobs), batch_size):
             chunk = jobs[i:i + batch_size]
-            results = list(pool.map(_fetch, chunk))
+            futs = [pool.submit(_fetch, j) for j in chunk]
+            results = []
+            for fut in futs:
+                try:
+                    results.append(fut.result(timeout=35.0))
+                except Exception:
+                    results.append(("errors", None, None))
             tensors = []
             chunk_meta = []
             for st, tensor, m in results:
