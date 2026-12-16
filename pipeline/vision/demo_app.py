@@ -47,7 +47,7 @@ def _get_models():
     if "char_det" not in _STATE:
         idx_p = MODELS_DIR / "character_embeddings.npz"
         if idx_p.exists():
-            from inducks_dbi.vision import CoverCharacterDetector
+            from inducks_dbi.vision.vision import CoverCharacterDetector
             _STATE["char_det"] = CoverCharacterDetector(idx_p, None)
         else:
             _STATE["char_det"] = None
@@ -76,7 +76,7 @@ def _match_crops_batch(char_det, crops: list[Image.Image], min_score: float) -> 
     (évite que DD écrase HDL par simple volume d'exemples dans l'index)."""
     if char_det is None or not crops:
         return [[] for _ in crops]
-    from inducks_dbi.vision import MAJOR_DISNEY_CHARACTERS
+    from inducks_dbi.vision.vision import MAJOR_DISNEY_CHARACTERS
 
     tensors = torch.stack([char_det.transform(c) for c in crops]).to(char_det.device)
     with torch.inference_mode():
@@ -155,8 +155,6 @@ def analyze_image(
     found_xapp: dict[str, float] = {}
     box_lines: list[str] = []
     for i, ((x1, y1, x2, y2, g_sc, g_lbl), cands) in enumerate(zip(boxes, matches), 1):
-        hero_str = cands[0][0] if cands else "?"
-        d_sc = cands[0][1] if cands else 0.0
         for hc, hsc in cands:
             found_xapp[hc] = max(found_xapp.get(hc, 0.0), hsc)
         draw.rectangle((x1, y1, x2, y2), outline=(220, 30, 30), width=3)

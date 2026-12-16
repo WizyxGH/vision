@@ -5,7 +5,6 @@ et construction de l'index vectoriel.
 
 import os
 import json
-import glob
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict
@@ -332,7 +331,7 @@ def main():
         prototype_heroes=proto_heroes_json
     )
 
-    print(f"\n--- Index Vectoriel Généré avec Succès ---")
+    print("\n--- Index Vectoriel Généré avec Succès ---")
     print(f"Fichier : {args.out}")
     print(f"Dimensions de la matrice : {embeddings.shape} (Type: {embeddings.dtype})")
     print(f"Taille du fichier : {os.path.getsize(args.out) / (1024 * 1024):.2f} Mo")

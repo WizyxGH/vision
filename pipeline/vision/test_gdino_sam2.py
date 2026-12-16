@@ -141,7 +141,7 @@ def detect_and_segment(
     run_sam: bool = True,
     max_dim: int = 1600,
     char_det=None,
-    min_dino_score: float = 0.58,
+    min_dino_score: float = 0.62,
 ) -> Tuple[Image.Image, List[Tuple[int, int, int, int, float, str]]]:
     import torchvision.ops as tv_ops
 
@@ -181,6 +181,10 @@ def detect_and_segment(
             continue
         if bw * bh > 0.97 * (w * h):
             continue
+        lbl_str = str(lbl).lower()
+        # Le label générique "cartoon character" attire les sacs/objets : exiger un score plus strict
+        if "character" in lbl_str and not any(k in lbl_str for k in ("duck", "mouse", "dog")) and float(sc) < 0.35:
+            continue
         kept_boxes.append((x1, y1, x2, y2, float(sc), str(lbl)))
 
     if not kept_boxes:
@@ -197,12 +201,30 @@ def detect_and_segment(
         if not kept_boxes:
             return work_rgb, []
 
-    # Légère marge (4 %, min 6 px) autour des boîtes pour ne pas couper pompons, pieds ou cils aux bords
+    # Légère marge (3 %, min 4 px ; 5 % en bas min 8 px) autour des boîtes pour ne pas couper pompons, pieds ou cils aux bords
     bboxes_xyxy = []
+    pts_xy = []
+    pts_lbl = []
     for bx1, by1, bx2, by2, _, _ in kept_boxes:
-        pad_x = max(6, int((bx2 - bx1) * 0.04))
-        pad_y = max(6, int((by2 - by1) * 0.04))
-        bboxes_xyxy.append([max(0, bx1 - pad_x), max(0, by1 - pad_y), min(w, bx2 + pad_x), min(h, by2 + pad_y)])
+        pad_x = max(4, int((bx2 - bx1) * 0.03))
+        pad_top = max(4, int((by2 - by1) * 0.03))
+        pad_bottom = max(8, int((by2 - by1) * 0.05))
+        px1 = max(0, bx1 - pad_x)
+        py1 = max(0, by1 - pad_top)
+        px2 = min(w, bx2 + pad_x)
+        py2 = min(h, by2 + pad_bottom)
+        bboxes_xyxy.append([px1, py1, px2, py2])
+        # 1 point positif sur le corps (55 % hauteur) + 4 points négatifs aux coins de la marge
+        cx = (bx1 + bx2) / 2.0
+        cy = by1 + (by2 - by1) * 0.55
+        pts_xy.append([
+            [cx, cy],
+            [float(px1 + 2), float(py1 + 2)],
+            [float(px2 - 2), float(py1 + 2)],
+            [float(px1 + 2), float(py2 - 2)],
+            [float(px2 - 2), float(py2 - 2)],
+        ])
+        pts_lbl.append([1, 0, 0, 0, 0])
     if not run_sam or sam_model is None:
         scaled_boxes = [
             (int(b[0] / scale), int(b[1] / scale), int(b[2] / scale), int(b[3] / scale), b[4], b[5])
@@ -211,7 +233,9 @@ def detect_and_segment(
         return work_rgb, scaled_boxes
 
     with torch.inference_mode():
-        sam_res = sam_model.predict(work_rgb, bboxes=bboxes_xyxy, imgsz=768, verbose=False)
+        sam_res = sam_model.predict(
+            work_rgb, bboxes=bboxes_xyxy, points=pts_xy, labels=pts_lbl, imgsz=768, verbose=False
+        )
     combined_mask = np.zeros((h, w), dtype=np.uint8)
     close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     dil_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
@@ -220,15 +244,24 @@ def detect_and_segment(
             for m in r.masks.data.cpu().numpy():
                 m_u8 = (cv2.resize(m.astype(np.float32), (w, h)) > 0.5).astype(np.uint8) * 255
                 m_u8 = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, close_k)
-                # Garder les composantes >= 3% de la principale (préserve pieds, mains, pompons tout en éliminant le bruit)
+                # Garder la composante principale + îlots proches (<15 px) ou significatifs (>=15 %)
                 num_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(m_u8, connectivity=8)
                 if num_lbl > 1:
                     areas = stats[1:, cv2.CC_STAT_AREA]
+                    main_idx = int(np.argmax(areas)) + 1
                     max_a = float(areas.max())
-                    keep_lbls = [idx + 1 for idx, ar in enumerate(areas) if ar >= max(80.0, max_a * 0.03)]
-                    if keep_lbls:
-                        clean_m = np.isin(lbl_map, keep_lbls).astype(np.uint8) * 255
-                        m_u8 = cv2.dilate(clean_m, dil_k, iterations=1)
+                    main_mask = (lbl_map == main_idx).astype(np.uint8)
+                    near_main = cv2.dilate(main_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 29)), iterations=1) > 0
+                    keep_lbls = [main_idx]
+                    for idx, ar in enumerate(areas):
+                        lbl_i = idx + 1
+                        if lbl_i == main_idx or ar < max(35.0, max_a * 0.005):
+                            continue
+                        comp_mask = lbl_map == lbl_i
+                        if ar >= max_a * 0.15 or np.any(comp_mask & near_main):
+                            keep_lbls.append(lbl_i)
+                    clean_m = np.isin(lbl_map, keep_lbls).astype(np.uint8) * 255
+                    m_u8 = cv2.dilate(clean_m, dil_k, iterations=1)
                 combined_mask = np.maximum(combined_mask, m_u8)
 
     scaled_boxes = [
@@ -265,7 +298,7 @@ def main() -> None:
     char_det = None
     char_idx = VISION_DIR.parent / "models" / "character_embeddings.npz"
     if char_idx.exists():
-        from inducks_dbi.vision import CoverCharacterDetector
+        from inducks_dbi.vision.vision import CoverCharacterDetector
         char_det = CoverCharacterDetector(char_idx, None)
 
     samples: List[Tuple[str, Image.Image]] = []

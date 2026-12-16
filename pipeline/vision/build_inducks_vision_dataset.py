@@ -29,21 +29,21 @@ PIPELINE_DIR = VISION_DIR.parent
 DEFAULT_REF_DIR = VISION_DIR / "data" / "references_characters"
 DEFAULT_OUT_NPZ = PIPELINE_DIR / "models" / "character_embeddings.npz"
 
-DEFAULT_HEROES = [
-    "DD", "US", "HDL", "DA", "FE", "GL", "GY", "MM", "GO", "PL",
-    "MI", "CL", "HH", "PE", "PB", "PK", "BB", "MDS", "RKD", "LVD",
-    "GD", "GU", "Battista", "Lusky", "FZ", "IP", "CAS", "OH", "TR", "RS",
-]
-
 
 def find_default_db() -> Optional[Path]:
     """Localise inducks_cache.db dans l'écosystème DisneyComicsHub."""
     apps_dir = PIPELINE_DIR.parents[1]
-    candidates = [
+    candidates: list[Path] = []
+    try:
+        from inducks_dbi.paths import inducks_cache_dir
+        candidates.append(inducks_cache_dir() / "inducks_cache.db")
+    except Exception:
+        candidates.append(Path.home() / ".cache" / "inducks-dbi" / "inducks_cache.db")
+    candidates.extend([
         apps_dir / "Archiving-Helper" / "tools" / "dbi-generator" / "inducks_cache.db",
         apps_dir / "DisneyComicsWatcher" / "inducks.db",
         PIPELINE_DIR / "data" / "inducks_cache.db",
-    ]
+    ])
     for cand in candidates:
         if cand.exists():
             return cand
@@ -496,8 +496,8 @@ def main() -> None:
     parser.add_argument("--db", type=Path, default=find_default_db(), help="Chemin vers inducks_cache.db")
     parser.add_argument("--ref-dir", type=Path, default=DEFAULT_REF_DIR, help="Dossier de sortie des images")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_NPZ, help="Index .npz de sortie")
-    parser.add_argument("--heroes", nargs="+", default=DEFAULT_HEROES, help="Codes personnages Inducks à collecter")
-    parser.add_argument("--all-heroes", action="store_true", help="Collecter tous les personnages Inducks ayant des scans mono-personnage")
+    parser.add_argument("--heroes", nargs="+", default=None, help="Codes personnages Inducks à collecter (défaut: auto depuis Inducks)")
+    parser.add_argument("--all-heroes", action="store_true", help="Collecter tous les personnages Inducks ayant des scans mono-personnage (défaut si --heroes omis)")
     parser.add_argument("--min-scans", type=int, default=3, help="Seuil min de scans avec --all-heroes (défaut: 3)")
     parser.add_argument("--per-hero", type=int, default=0, help="Nombre max d'images par personnage (0 = sans limite, défaut: 0)")
     parser.add_argument("--include-bw", action="store_true", help="Inclure aussi les scans noir et blanc")
@@ -517,7 +517,7 @@ def main() -> None:
         sys.exit(1)
 
     heroes_list = args.heroes
-    if args.all_heroes:
+    if args.all_heroes or not heroes_list:
         c_tmp = sqlite3.connect(str(args.db))
         try:
             heroes_list = discover_all_mono_heroes(c_tmp, min_scans=args.min_scans)

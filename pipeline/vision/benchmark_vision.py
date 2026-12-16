@@ -52,7 +52,7 @@ def main() -> None:
     parser.add_argument("--min-score", type=float, default=0.65, help="Seuil min_score pour detect_cover_characters")
     args = parser.parse_args()
 
-    from inducks_dbi.vision import detect_cover_characters
+    from inducks_dbi.vision.vision import detect_cover_characters
 
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
     f1_list: list[float] = []

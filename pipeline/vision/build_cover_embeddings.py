@@ -37,7 +37,7 @@ def main() -> None:
         print(f"Erreur : base Inducks introuvable ({args.db}).", file=sys.stderr)
         sys.exit(1)
 
-    from inducks_dbi.vision import build_cover_index
+    from inducks_dbi.vision.vision import build_cover_index
 
     conn = sqlite3.connect(str(args.db))
     tls = threading.local()

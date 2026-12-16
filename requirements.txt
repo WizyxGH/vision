@@ -11,4 +11,5 @@ onnxruntime==1.17.3
 rembg==2.0.57
 transformers>=4.40,<5.0
 gradio>=4.0,<6.0
-inducks-dbi @ git+https://github.com/WizyxGH/inducks-dbi.git
+# Use the sibling package; the cover builder needs its workers/resume API.
+-e ../inducks-dbi
