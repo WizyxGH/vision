@@ -8,12 +8,15 @@ import argparse
 import json
 import sys
 import time
-import zipfile
 from pathlib import Path
 from typing import List, Tuple
 
-VISION_DIR = Path(__file__).resolve().parent
-DEFAULT_CASES = VISION_DIR / "benchmark_cases.json"
+VISION_DIR = Path(__file__).resolve().parent.parent
+if str(VISION_DIR.parents[1]) not in sys.path:
+    sys.path.insert(0, str(VISION_DIR.parents[1]))
+
+from pipeline.core.archive import read_cbz_page_bytes
+DEFAULT_CASES = Path(__file__).resolve().parent / "benchmark_cases.json"
 
 
 def _load_page_bytes(case: dict) -> bytes | None:
@@ -21,15 +24,7 @@ def _load_page_bytes(case: dict) -> bytes | None:
         p = Path(case["image"])
         return p.read_bytes() if p.exists() else None
     if case.get("archive"):
-        ar_path = Path(case["archive"])
-        if not ar_path.exists():
-            return None
-        page_idx = int(case.get("page_index", 0))
-        if ar_path.suffix.lower() == ".cbz":
-            with zipfile.ZipFile(ar_path, "r") as zf:
-                imgs = sorted(n for n in zf.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png", ".webp")))
-                if page_idx < len(imgs):
-                    return zf.read(imgs[page_idx])
+        return read_cbz_page_bytes(Path(case["archive"]), int(case.get("page_index", 0)))
     return None
 
 

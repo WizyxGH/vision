@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import io
-import zipfile
+import sys
 from pathlib import Path
 from typing import List, Tuple
 
@@ -17,7 +17,11 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-VISION_DIR = Path(__file__).resolve().parent
+VISION_DIR = Path(__file__).resolve().parent.parent
+if str(VISION_DIR.parents[1]) not in sys.path:
+    sys.path.insert(0, str(VISION_DIR.parents[1]))
+
+from pipeline.core.archive import read_cbz_page_bytes
 DEFAULT_REF_DIR = VISION_DIR / "data" / "references_characters"
 DEFAULT_OUT_DIR = VISION_DIR / "data" / "debug_gdino_sam2"
 
@@ -287,6 +291,7 @@ def main() -> None:
     parser.add_argument("--text-thresh", type=float, default=0.20)
     parser.add_argument("--heroes", nargs="+", default=["DD", "MM", "US", "HDL", "FE", "GO", "DA", "PK"])
     parser.add_argument("--per-hero", type=int, default=2)
+    parser.add_argument("--cbz", type=Path, default=None, help="Archive CBZ optionnelle dont tester la couverture")
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -329,12 +334,10 @@ def main() -> None:
             if added >= args.per_hero:
                 break
 
-    jm_cbz = Path(r"C:\Users\starl\Downloads\fr_JM_3886-87.cbz")
-    if jm_cbz.exists():
-        with zipfile.ZipFile(jm_cbz, "r") as zf:
-            imgs = sorted(n for n in zf.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png")))
-            if imgs:
-                samples.append(("fr_JM_3886-87_cover", Image.open(io.BytesIO(zf.read(imgs[0]))).convert("RGB")))
+    if args.cbz:
+        cover_bytes = read_cbz_page_bytes(args.cbz, 0)
+        if cover_bytes:
+            samples.append((f"{args.cbz.stem}_cover", Image.open(io.BytesIO(cover_bytes)).convert("RGB")))
 
     for name, orig in samples:
         isolated, boxes = detect_and_segment(

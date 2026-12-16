@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-VISION_DIR = Path(__file__).resolve().parent
+VISION_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_REF_DIR = VISION_DIR / "data" / "references_characters"
 DEFAULT_DEBUG_DIR = VISION_DIR / "data" / "debug_isolated"
 

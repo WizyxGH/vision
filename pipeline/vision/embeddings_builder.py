@@ -13,8 +13,13 @@ import torch
 from PIL import Image
 from tqdm import tqdm
 
-DEFAULT_REF_DIR = os.path.join(os.path.dirname(__file__), "data", "references")
-DEFAULT_OUTPUT_INDEX = os.path.join(os.path.dirname(__file__), "data", "character_embeddings.npz")
+try:
+    from pipeline.config import EMBEDDINGS_INDEX_PATH, PIPELINE_ROOT
+    DEFAULT_REF_DIR = str(PIPELINE_ROOT / "vision" / "data" / "references_characters")
+    DEFAULT_OUTPUT_INDEX = str(EMBEDDINGS_INDEX_PATH)
+except ImportError:
+    DEFAULT_REF_DIR = os.path.join(os.path.dirname(__file__), "data", "references_characters")
+    DEFAULT_OUTPUT_INDEX = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models", "character_embeddings.npz")
 
 
 def get_image_transform():
@@ -123,7 +128,7 @@ def extract_embeddings(
     metadata_list = []
     isolate_fn = None
     if isolate_bg:
-        from test_bg_isolation import isolate_subject
+        from pipeline.vision.tools.test_bg_isolation import isolate_subject
         isolate_fn = isolate_subject
 
     executor = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
@@ -168,12 +173,14 @@ def sanitize_and_build_prototypes(embeddings: np.ndarray, metadata: List[Dict[st
     majeurs) ou trop éloignées du centroïde (décor/texte dominant), puis calcule les prototypes L2
     en deux passes.
     """
-    if anchor_codes is None:
-        anchor_codes = ['DD', 'MM', 'US', 'GO', 'PL', 'DA', 'FE', 'HDL', 'GY', 'GL', 'PK', 'BB', 'MI']
-
     by_hero = {}
     for i, m in enumerate(metadata):
         by_hero.setdefault(m["hero"], []).append(i)
+
+    if anchor_codes is None:
+        frequent = [h for h, idxs in by_hero.items() if len(idxs) >= 10]
+        pool = frequent if frequent else list(by_hero.keys())
+        anchor_codes = sorted(pool, key=lambda h: len(by_hero[h]), reverse=True)[:15]
 
     # 1. Calcul des vecteurs des ancres majeures (passe 1)
     anchors = {}

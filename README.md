@@ -1,28 +1,35 @@
-# Vision
+# Vision & Transcript
 
-Moteur dédié de **vision par ordinateur et datasets Inducks** pour l'écosystème DisneyComicsHub (`inducks-dbi`, `Archiving-Helper`, `DisneyComicsWatcher`, `transcript`).
+Moteur unifié de **vision par ordinateur, datasets Inducks, OCR et recherche sémantique** pour l'écosystème DisneyComicsHub (`inducks-dbi`, `Archiving-Helper`, `DisneyComicsWatcher`, `InducksButBetter`).
+
+> **Note d'architecture** : `transcript` a été fusionné dans `apps/vision/`. Ce dépôt regroupe désormais le pipeline Python (`pipeline/vision/`, `pipeline/ocr/`, `pipeline/core/`), le serveur Express/FTS5 (`server/`), l'interface Vue (`client/`), le Worker Cloudflare public (`worker/`) et le lanceur (`start.cmd`).
 
 ## Structure
 
 ```text
 vision/
 ├── pipeline/
+│   ├── core/                     # Extraction archives (CBZ/CBR), mémoire, orchestrateur
+│   ├── ocr/                      # PaddleOCR, normalisation et clustering des bulles
 │   ├── vision/
+│   │   ├── bridge.py, characters.py, inducks_fusion.py, panels.py, search_character.py, speakers.py, visualizer.py
+│   │   ├── build_cover_embeddings.py         # Index vectoriel DINOv2 des couvertures
 │   │   ├── build_inducks_vision_dataset.py   # Collecte mono-personnage (c + i <= 1p) -> character_embeddings.npz
-│   │   ├── embeddings_builder.py             # Extraction DINOv2 + assainissement + centroïdes (--isolate-bg, --sanitize-only, --workers)
-│   │   ├── test_bg_isolation.py              # Détourage de fond (rembg isnet-anime + isnet-general-use / GrabCut)
-│   │   ├── test_gdino_sam2.py                # Détection open-vocabulary GroundingDINO + segmentation SAM 2
-│   │   ├── demo_app.py                       # Interface web Gradio interactive (images & CBZ)
-│   │   ├── benchmark_vision.py               # Benchmark F1 de non-régression
-│   │   ├── benchmark_cases.json
-│   │   └── data/
-│   │       ├── references_characters/        # Scans mono-personnage par code Inducks
-│   │       └── debug_gdino_sam2/             # Aperçus côte à côte GroundingDINO + SAM 2
-│   └── models/
-│       ├── character_embeddings.npz          # Index vectoriel DINOv2 personnages
-│       ├── cover_dhash_index.json.gz
-│       ├── sam2_t.pt                         # Poids SAM 2 Tiny (ultralytics)
-│       └── yolov8n.pt
+│   │   ├── embeddings_builder.py             # Extraction DINOv2 + assainissement + centroïdes
+│   │   ├── tools/                            # Prototypes, démo Gradio & benchmarks
+│   │   │   ├── benchmark_vision.py
+│   │   │   ├── demo_app.py
+│   │   │   ├── prepare_yolo_dataset.py
+│   │   │   ├── test_bg_isolation.py
+│   │   │   ├── test_birefnet.py
+│   │   │   └── test_gdino_sam2.py
+│   │   └── data/                             # Données locales de benchmark / debug
+│   ├── models/                               # Modèles et index vectoriels (character_embeddings.npz, yolov8n.pt, sam2_t.pt…)
+│   └── cli.py                                # Point d'entrée CLI (python -m pipeline.cli)
+├── server/                       # Serveur Node.js / Express :3001 (API REST, SQLite FTS5, sync Turso, ocr_worker.py)
+├── client/                       # Interface web Vite + Vue :5173 (recherche plein texte + lecture structurée)
+├── worker/                       # API Edge Cloudflare Worker (lecture Turso 24h/24 pour InducksButBetter)
+├── start.cmd                     # Lanceur tout-en-un (TelDrive + API :3001 + OCR GPU + indexation)
 └── requirements.txt
 ```
 
@@ -39,9 +46,26 @@ python pipeline\vision\build_inducks_vision_dataset.py --all-heroes --hr --strea
 python pipeline\vision\embeddings_builder.py --out pipeline\models\character_embeddings.npz --sanitize-only
 
 # 4. Benchmark de non-régression
-python pipeline\vision\benchmark_vision.py
+python pipeline\vision\tools\benchmark_vision.py
 
 # 5. Interface web interactive (glisser-déposer image ou CBZ)
-python pipeline\vision\demo_app.py
-python pipeline\vision\demo_app.py --share   # lien public partageable
+python pipeline\vision\tools\demo_app.py
+python pipeline\vision\tools\demo_app.py --share   # lien public partageable
+```
+
+## Transcript (OCR, API & Recherche)
+
+```powershell
+# Lancer tout l'ensemble (TelDrive + API :3001 + OCR GPU + indexation)
+start.cmd
+
+# Ou manuellement depuis apps/vision/server :
+node scripts/index-library.js       # recense les archives (.cbr/.cbz)
+node scripts/segment-library.js     # rattache les pages aux entrées Inducks
+py -3.12 ocr_worker.py --continuous # OCR PaddleOCR GPU + pipeline v2
+node index.js                       # API REST locale (http://localhost:3001)
+npm test                            # tests de non-régression (node --test)
+
+# Interface web Vue (port 5173)
+pnpm --filter @disney/vision-client dev
 ```

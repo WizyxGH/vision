@@ -14,7 +14,6 @@ import io
 import os
 import sys
 import time
-import zipfile
 from pathlib import Path
 from typing import Optional
 
@@ -22,7 +21,11 @@ import gradio as gr
 import torch
 from PIL import Image, ImageDraw
 
-VISION_DIR = Path(__file__).resolve().parent
+VISION_DIR = Path(__file__).resolve().parent.parent
+if str(VISION_DIR.parents[1]) not in sys.path:
+    sys.path.insert(0, str(VISION_DIR.parents[1]))
+
+from pipeline.core.archive import read_cbz_page_bytes
 MODELS_DIR = VISION_DIR.parent / "models"
 if str(VISION_DIR) not in sys.path:
     sys.path.insert(0, str(VISION_DIR))
@@ -60,12 +63,8 @@ def _load_image_from_input(uploaded_file, page_num: int) -> Optional[Image.Image
     f_path = Path(uploaded_file.name if hasattr(uploaded_file, "name") else str(uploaded_file))
     suf = f_path.suffix.lower()
     if suf == ".cbz":
-        with zipfile.ZipFile(f_path, "r") as zf:
-            imgs = sorted(n for n in zf.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png", ".webp")))
-            idx = max(0, min(len(imgs) - 1, int(page_num) - 1))
-            if imgs:
-                return Image.open(io.BytesIO(zf.read(imgs[idx]))).convert("RGB")
-        return None
+        data = read_cbz_page_bytes(f_path, int(page_num) - 1, clamp=True)
+        return Image.open(io.BytesIO(data)).convert("RGB") if data else None
     if suf in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
         return Image.open(f_path).convert("RGB")
     return None

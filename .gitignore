@@ -2,6 +2,13 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+node_modules/
+dist/
+.wrangler/
+.env
+data/
+server/logs/
+*.sqlite*
 pipeline/vision/data/
 pipeline/models/*.npz
 pipeline/models/*.npz.bak
