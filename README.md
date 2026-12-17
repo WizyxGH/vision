@@ -13,7 +13,8 @@ vision/
 │   ├── ocr/                      # PaddleOCR, normalisation et clustering des bulles
 │   ├── vision/
 │   │   ├── bridge.py, characters.py, inducks_fusion.py, panels.py, search_character.py, speakers.py, visualizer.py
-│   │   ├── build_cover_embeddings.py         # Index vectoriel DINOv2 des couvertures
+│   │   ├── build_cover_embeddings.py         # Index vectoriel DINOv2 des couvertures (cover_embeddings.npz)
+│   │   ├── build_story_embeddings.py         # Index vectoriel DINOv2 des 1res pages d'histoires (story_embeddings.npz, float16)
 │   │   ├── build_inducks_vision_dataset.py   # Collecte mono-personnage (c + i <= 1p) -> character_embeddings.npz
 │   │   ├── embeddings_builder.py             # Extraction DINOv2 + assainissement + centroïdes
 │   │   ├── tools/                            # Prototypes, démo Gradio & benchmarks
@@ -44,6 +45,10 @@ python pipeline\vision\build_inducks_vision_dataset.py --all-heroes --hr --strea
 
 # 3. Ré-assainir un index sans recalculer DINOv2
 python pipeline\vision\embeddings_builder.py --out pipeline\models\character_embeddings.npz --sanitize-only
+
+# 3bis. Index vectoriels DINOv2 des couvertures et 1res pages d'histoires (reprise auto via .ckpt.npz)
+python pipeline\vision\build_cover_embeddings.py --workers 4
+python pipeline\vision\build_story_embeddings.py --workers 4
 
 # 4. Benchmark de non-régression
 python pipeline\vision\tools\benchmark_vision.py
