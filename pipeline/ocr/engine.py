@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from inducks_dbi.pipeline.paddle_runtime import prepare_paddle_runtime
+
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 os.environ.setdefault("FLAGS_use_mkldnn", "0")
 
 try:
+    prepare_paddle_runtime()
     import paddle
     from paddleocr import PaddleOCR
     HAS_PADDLE = True

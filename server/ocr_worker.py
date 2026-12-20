@@ -50,26 +50,9 @@ os.environ.setdefault("FLAGS_fraction_of_gpu_memory_to_use", "0.45")
 # with it, Paddle raises a GPU out-of-memory error that the supervisor handles.
 os.environ.setdefault("FLAGS_gpu_memory_limit_mb", "3000")
 
-# Enable CUDA / cuDNN third-party dynamic libraries (e.g. cudnn64_8.dll) on Windows
-if sys.platform == "win32":
-    try:
-        site_pkgs = Path(sys.executable).parent / "Lib" / "site-packages"
-        dll_dirs = [site_pkgs / "torch" / "lib"]
-        nvidia_dir = site_pkgs / "nvidia"
-        if nvidia_dir.exists():
-            dll_dirs.extend(p / "bin" for p in nvidia_dir.iterdir() if p.is_dir())
-        for d in dll_dirs:
-            if d.exists():
-                os.add_dll_directory(str(d))
-                os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
-    except Exception:
-        pass
+from inducks_dbi.pipeline.paddle_runtime import prepare_paddle_runtime
 
-# Import torch before paddle/cv2 on Windows to avoid OpenMP/shm.dll WinError 127
-try:
-    import torch  # noqa: F401
-except Exception:
-    pass
+prepare_paddle_runtime()
 
 # A PYTHONPATH pointing at another venv (an agent runtime, for instance) shadows
 # Paddle's own pydantic and the pipeline dies on `No module named
@@ -648,6 +631,7 @@ def build_ocr(detector, rec_model=None, rec_batch_num=8):
     if key in _OCR_CACHE:
         return _OCR_CACHE[key]
 
+    prepare_paddle_runtime()
     import paddle
     from pipeline.ocr.engine import get_ocr_engine
 
