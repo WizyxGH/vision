@@ -107,7 +107,8 @@ function getCoverageStats() {
     completion_rate: '0.0%',
     v1_pages: 0,
     v2_pages: 0,
-    pipeline_version_latest: 2
+    pipeline_version_latest: 2,
+    engines: []
   };
 
   try {
@@ -137,7 +138,13 @@ function getCoverageStats() {
         total_issues: row.total_issues,
         done_issues: row.done_issues,
         avg_confidence: row.avg_confidence || 0,
-        completion_rate: ((row.done_pages / row.total_pages) * 100).toFixed(2) + '%'
+        completion_rate: ((row.done_pages / row.total_pages) * 100).toFixed(2) + '%',
+        engines: db.prepare(`
+          SELECT coalesce(ocr_engine, 'inconnu') as engine, count(*) as count
+          FROM page WHERE state = 'done'
+          GROUP BY ocr_engine
+          ORDER BY count DESC
+        `).all()
       };
     }
   } catch (err) {
@@ -193,7 +200,7 @@ function getCoverageStats() {
     last_run_timestamp: null
   };
 
-  const cloudStatusPath = path.resolve(__dirname, '../../../../../../Automatisations/Archiving-Helper/collection/ocr_status.json');
+  const cloudStatusPath = path.resolve(__dirname, '../../../Archiving-Helper/collection/ocr_status.json');
   if (fs.existsSync(cloudStatusPath)) {
     try {
       const cData = JSON.parse(fs.readFileSync(cloudStatusPath, 'utf8'));

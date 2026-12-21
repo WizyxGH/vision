@@ -85,13 +85,16 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 # here, and they resolve as env -> Archiving-Helper's .env -> default, so the
 # same three lines are repeated rather than spawning Node from Python to read a
 # CommonJS module.
-# Same derivation as config.js: parents[5] is Projets, Archiving-Helper lives in
-# Projets/Automatisations. ARCHIVING_HELPER_ENV overrides both sides.
+_APPS_DIR = Path(__file__).resolve().parents[2]
+_AH_DIR = next(
+    (p for p in (_APPS_DIR / "Archiving-Helper", Path(__file__).resolve().parents[5] / "Automatisations" / "Archiving-Helper") if p.exists()),
+    _APPS_DIR / "Archiving-Helper",
+)
 AH_ENV_CANDIDATES = [
     Path(os.environ["ARCHIVING_HELPER_ENV"]) if os.environ.get("ARCHIVING_HELPER_ENV") else None,
-    Path(__file__).resolve().parents[5] / "Automatisations" / "Archiving-Helper" / ".env",
-    Path(__file__).resolve().parents[5] / "Automatisations" / "Archiving-Helper" / "tools" / "download-files" / ".env",
-    Path(__file__).resolve().parents[5] / "Automatisations" / "Archiving-Helper" / "download-files" / ".env",
+    _AH_DIR / ".env",
+    _AH_DIR / "tools" / "download-files" / ".env",
+    _AH_DIR / "download-files" / ".env",
 ]
 AH_ENV = next((p for p in AH_ENV_CANDIDATES if p and p.exists()), AH_ENV_CANDIDATES[1])
 
@@ -158,7 +161,7 @@ def get_teldrive_client():
     global _TELDRIVE_CLIENT
     if _TELDRIVE_CLIENT is None:
         try:
-            ah_tools = Path(__file__).resolve().parents[5] / "Automatisations" / "Archiving-Helper" / "tools" / "teldrive-uploader"
+            ah_tools = _AH_DIR / "tools" / "teldrive-uploader"
             if ah_tools.exists() and str(ah_tools) not in sys.path:
                 sys.path.insert(0, str(ah_tools))
             from teldrive_client import TelDriveClient
@@ -183,7 +186,7 @@ def _get_teldrive_catalog():
     _TELDRIVE_CATALOG_CACHE = {}
     candidates = [
         AH_ENV.parent / ".cache" / "teldrive_catalog.json",
-        Path(__file__).resolve().parents[5] / "Automatisations" / "Archiving-Helper" / "tools" / "download-files" / ".cache" / "teldrive_catalog.json",
+        _AH_DIR / "tools" / "download-files" / ".cache" / "teldrive_catalog.json",
     ]
     for cand in candidates:
         if cand.exists():
@@ -640,8 +643,11 @@ def build_ocr(detector, rec_model=None, rec_batch_num=8):
         print("[ocr] GPU disabled (cudnn64_9/8.dll missing) — using CPU", flush=True)
 
     lang = _lang_for_rec(rec_model, "it")
+    # ocr_version=None : PaddleOCR sélectionne PP-OCRv6 (PP-OCRv6_medium_det + PP-OCRv6_medium_rec)
+    # pour toutes les langues supportées (latin, ch, en, japan) et PP-OCRv5 pour les autres.
     ocr = get_ocr_engine(
         lang=lang,
+        ocr_version=None,
         device="gpu" if use_cuda else "cpu",
         rec_batch_num=rec_batch_num,
     )
@@ -678,7 +684,11 @@ def beat():
 
 def remount_library():
     """Remount T: through Archiving-Helper: the only way to release a read stuck in rclone."""
-    script = AH_ENV.parent.parent / "mount-drive" / "mount_drive.py"
+    candidates = [
+        _AH_DIR / "tools" / "mount-drive" / "mount_drive.py",
+        AH_ENV.parent.parent / "mount-drive" / "mount_drive.py",
+    ]
+    script = next((p for p in candidates if p.exists()), candidates[0])
     if not script.exists():
         print(f"  cannot remount: {script} not found", flush=True)
         return
@@ -1346,7 +1356,7 @@ def main():
                 print(f"{worker_label}nothing pending — the OCR pass is complete for this selection")
                 break
 
-            print(f"{worker_label}OCR batch of {len(pages)} page(s) with PP-OCRv5_{args.detector}_det (floor {floor:.2f})", flush=True)
+            print(f"{worker_label}OCR batch of {len(pages)} page(s) with PP-OCRv6 / PP-OCRv5 fallback (floor {floor:.2f})", flush=True)
             health = ensure_fts_healthy(db)
             if health == "rebuilt":
                 print(f"  {worker_label}FTS index was inconsistent - rebuilt", flush=True)
@@ -1368,6 +1378,8 @@ def main():
                     except Exception as e:
                         print(f"  {worker_label}! cannot load {model}: {e}", flush=True)
                         failed += len(pages) - i
+                        if args.continuous:
+                            time.sleep(30)
                         break
                     if not languages.is_supported(lang):
                         print(f"  {worker_label}recogniser: {model} (no model for '{lang}' - these pages "
@@ -1437,11 +1449,12 @@ def main():
                             extractor.trigger_prefetch(next_archive)
 
                 try:
+                    ocr_tag = "PP-OCRv6" if _lang_for_rec(model, "it") in ("latin", "ch", "chinese_cht", "japan") else "PP-OCRv5"
                     if args.v1:
                         text, conf, n, ms, w, h = ocr_page(ocr, img)
                         pipeline_ver = 1
                         structured_text = None
-                        engine_name = f"paddle-{args.detector}"
+                        engine_name = ocr_tag
                         v2_info = ""
                     else:
                         t_v2 = time.time()
@@ -1458,7 +1471,7 @@ def main():
                         structured_text = json.dumps(structured, ensure_ascii=False)
                         ms = int((time.time() - t_v2) * 1000)
                         pipeline_ver = 2
-                        engine_name = f"paddle-{args.detector}+vision"
+                        engine_name = f"{ocr_tag}+vision"
                         v2_info = f" [v2: {structured.get('panel_count', 0)} cases]"
                 except Exception as e:
                     if _is_cuda_oom(e) or "could not create a primitive" in str(e) or isinstance(e, MemoryError):

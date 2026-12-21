@@ -154,14 +154,17 @@ app.get('/', (req, res) => {
             </div>
 
             <div class="stat-box" style="border-left: 3px solid #a855f7;">
-              <div class="stat-label">Version OCR (Pipelines)</div>
-              <div class="stat-val" style="color: #c084fc;">
-                v2: <span style="color: #4ade80;">${coverage.overall.v2_pages || 0}</span> / v1: <span style="color: #fde68a;">${coverage.overall.v1_pages || 0}</span>
+              <div class="stat-label">Version OCR</div>
+              <div class="stat-val" style="color: #c084fc; font-size: 1.05rem;">
+                ${(coverage.overall.engines && coverage.overall.engines.length)
+                  ? coverage.overall.engines.map((e) => `${escapeHtml(e.engine)}: <span style="color: #e2e8f0;">${e.count}</span>`).join(' · ')
+                  : `Structuré: <span style="color: #4ade80;">${coverage.overall.v2_pages || 0}</span> / Texte seul: <span style="color: #fde68a;">${coverage.overall.v1_pages || 0}</span>`}
               </div>
               <div class="stat-sub">
-                ${coverage.overall.v1_pages > 0 
-                  ? `<span style="color: #f87171; font-weight: bold;">⚠️ ${coverage.overall.v1_pages} en v1</span> (<a href="/api/search/issues?needs_repass=1" target="_blank" style="color: #fca5a5;">voir numéros</a>)` 
-                  : '<span style="color: #4ade80;">✨ Tout à jour en v2</span>'}
+                Structuré (cases+bulles) : <strong style="color: #4ade80;">${coverage.overall.v2_pages || 0}</strong> | Texte seul : <strong>${coverage.overall.v1_pages || 0}</strong>
+                ${coverage.overall.v1_pages > 0
+                  ? ` (<a href="/api/search/issues?needs_repass=1" target="_blank" style="color: #fca5a5;">à repasser</a>)`
+                  : ' · <span style="color: #4ade80;">✨ Tout structuré</span>'}
               </div>
             </div>
 

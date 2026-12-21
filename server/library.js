@@ -53,9 +53,11 @@ function listArchives(root = LIBRARY_ROOT) {
       `  to the folder that contains the country directories.`
     );
   }
+  const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
   const out = [];
   const walk = (dir) => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => natural(a.name, b.name));
+    for (const e of entries) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) { walk(full); continue; }
       if (!isRar(full) && !isZip(full)) continue;

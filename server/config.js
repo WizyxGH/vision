@@ -16,15 +16,18 @@
 const fs = require('fs');
 const path = require('path');
 
-// server → transcript → apps → DisneyComicsHub → Sites → Projets: Archiving-Helper
-// sits in Projets/Automatisations, a sibling of Sites. ocr_worker.py derives the
-// same path the same way; ARCHIVING_HELPER_ENV overrides both.
+const APPS_DIR = path.resolve(__dirname, '../..');
 const ROOT = path.resolve(__dirname, '../../../../..');
+const AH_CANDIDATES = [
+  path.join(APPS_DIR, 'Archiving-Helper'),
+  path.join(ROOT, 'Automatisations', 'Archiving-Helper'),
+];
+const AH_DIR = AH_CANDIDATES.find((p) => fs.existsSync(p)) || AH_CANDIDATES[0];
 const AH_ENV_CANDIDATES = [
   process.env.ARCHIVING_HELPER_ENV,
-  path.join(ROOT, 'Automatisations', 'Archiving-Helper', '.env'),
-  path.join(ROOT, 'Automatisations', 'Archiving-Helper', 'tools', 'download-files', '.env'),
-  path.join(ROOT, 'Automatisations', 'Archiving-Helper', 'download-files', '.env'),
+  path.join(AH_DIR, '.env'),
+  path.join(AH_DIR, 'tools', 'download-files', '.env'),
+  path.join(AH_DIR, 'download-files', '.env'),
 ].filter(Boolean);
 const AH_ENV = AH_ENV_CANDIDATES.find((p) => fs.existsSync(p)) || AH_ENV_CANDIDATES[0];
 

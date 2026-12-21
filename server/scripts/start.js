@@ -26,7 +26,11 @@ const { SCAN_LIBRARY, AH_ENV, LOG_DIR, config } = require('../config');
 const SERVER = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 3001);
 const PYTHON = config('TRANSCRIPT_PYTHON', 'py -3.12').split(/\s+/);
-const MOUNT_SCRIPT = path.resolve(path.dirname(AH_ENV), '..', 'mount-drive', 'mount_drive.py');
+const MOUNT_SCRIPT = [
+  path.resolve(SERVER, '..', '..', 'Archiving-Helper', 'tools', 'mount-drive', 'mount_drive.py'),
+  path.resolve(path.dirname(AH_ENV), 'tools', 'mount-drive', 'mount_drive.py'),
+  path.resolve(path.dirname(AH_ENV), '..', 'mount-drive', 'mount_drive.py'),
+].find((p) => fs.existsSync(p)) || path.resolve(SERVER, '..', '..', 'Archiving-Helper', 'tools', 'mount-drive', 'mount_drive.py');
 const MOUNT_WAIT_MS = 4 * 60 * 1000;
 
 // Restarting a kept-alive part: quickly after a long run, backing off while it keeps

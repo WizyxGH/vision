@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { getSearchDb } = require('../searchdb');
 
-const TRANSCRIPTS_DIR = path.resolve(__dirname, '../../../../../../Automatisations/Archiving-Helper/collection/transcripts');
+const TRANSCRIPTS_DIR = path.resolve(__dirname, '../../../Archiving-Helper/collection/transcripts');
 const CONFIDENCE_FLOOR = 0.80;
 
 function ingestAll() {

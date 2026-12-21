@@ -28,24 +28,43 @@ DEFAULT_OCR_VERSION = os.environ.get("PADDLE_OCR_VERSION", "PP-OCRv6")
 
 def get_ocr_engine(
     lang: str = "it",
-    ocr_version: str = DEFAULT_OCR_VERSION,
+    ocr_version: Optional[str] = DEFAULT_OCR_VERSION,
     use_textline_orientation: bool = False,
     device: Optional[str] = None,
     rec_batch_num: Optional[int] = None,
+    text_detection_model_name: Optional[str] = None,
+    text_recognition_model_name: Optional[str] = None,
 ) -> Any:
     """Retourne une instance singleton de PaddleOCR pour la configuration demandée."""
     if not HAS_PADDLE or PaddleOCR is None:
         return None
-    key = (lang, ocr_version, use_textline_orientation, device, rec_batch_num)
+    # "latin" est un nom de groupe de modèles, pas un code langue reconnu par PP-OCRv6/v5
+    effective_lang = "it" if lang == "latin" else lang
+    key = (
+        effective_lang,
+        ocr_version,
+        use_textline_orientation,
+        device,
+        rec_batch_num,
+        text_detection_model_name,
+        text_recognition_model_name,
+    )
     if key not in _OCR_INSTANCES:
         if hasattr(PaddleOCR, "predict"):
             cfg: Dict[str, Any] = {
-                "lang": lang,
-                "ocr_version": ocr_version,
+                "enable_mkldnn": False,
                 "use_doc_orientation_classify": False,
                 "use_doc_unwarping": False,
                 "use_textline_orientation": use_textline_orientation,
             }
+            if text_detection_model_name:
+                cfg["text_detection_model_name"] = text_detection_model_name
+            if text_recognition_model_name:
+                cfg["text_recognition_model_name"] = text_recognition_model_name
+            if not (text_detection_model_name and text_recognition_model_name):
+                cfg["lang"] = effective_lang
+                if ocr_version is not None:
+                    cfg["ocr_version"] = ocr_version
             if device:
                 cfg["device"] = device
             if rec_batch_num is not None:
